@@ -36,7 +36,7 @@ def write_viewer(run):
 
 
 PAGE = """<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
-<title>p1sim run viewer</title><style>
+<title>Bird tracking run viewer</title><style>
 :root{color-scheme:dark}body{margin:0;padding:16px;background:#14171a;color:#dfe3e6;font:14px/1.45 system-ui}
 h1{font-size:17px;margin:0 0 2px}p{margin:0 0 12px;color:#98a2aa}
 #g{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:12px}
@@ -52,7 +52,7 @@ button{font:inherit;padding:4px 14px}label{white-space:nowrap}.a{color:#6fdc8c}.
 <script>
 const D=/*DATA*/null,C=D.cfg,$=i=>document.getElementById(i),pad=i=>String(i).padStart(6,'0');let f=0,timer=null;
 $('h').textContent=C.scenario+', seed '+C.seed;$('p').textContent='Artifacts: '+(C.artifacts.join(', ')||'none');$('s').max=C.frames-1;
-const names=[...new Set(Object.values(D.results).flat().map(r=>r.name.replace(/^[a-z]+_/,'')))];
+const names=[...new Set(Object.values(D.results).flat().map(r=>r.name.replace(/^[a-z0-9]+_/,'')))];
 names.forEach(n=>$('tr').add(new Option(n)));if(!names.length)$('tr').hidden=true;
 const res=s=>(D.results[s]||[]).find(r=>r.name===s+'_'+$('tr').value);
 const views=[];for(const s of C.sensors){for(const k of D.aux?['image','depth']:['image']){const e=document.createElement('figure');
@@ -70,9 +70,9 @@ if($('gt').checked)T.t.forEach(t=>{box(t.a,'#6fdc8c',[6,5]);box(t.b,'#6fdc8c')})
 const r=res(v.s),e=r&&r.frames[at];if(v.k=='image'&&$('es').checked&&e)box(e.box,'#ffb454');
 v.i.textContent=v.k=='depth'?T.t.map(t=>t.n+' '+t.r+' m').join(', '):M.exposure_s!==undefined?(M.exposure_s*1e3).toFixed(2)+' ms, gain '+M.gain.toFixed(1)+'x':M.nuc?'shutter calibration, frozen':'live'}));tl()}
 function tl(){const c=$('tl'),x=c.getContext('2d'),W=c.width,H=c.height,s=C.sensors[0],n=C.frames;x.clearRect(0,0,W,H);
-const line=(g,col)=>{x.strokeStyle=col;x.lineWidth=2;x.beginPath();let on=false;for(let i=0;i<n;i++){const y=g(i);if(y==null){on=false;continue}const X=i/(n-1)*W,Y=H-4-y*(H-8);on?x.lineTo(X,Y):x.moveTo(X,Y);on=true}x.stroke()};
+const line=(g,col)=>{x.strokeStyle=col;x.lineWidth=2;x.beginPath();let on=false;for(let i=0;i<n;i++){const y=g(i);if(y==null){on=false;continue}const X=i/Math.max(1,n-1)*W,Y=H-4-y*(H-8);on?x.lineTo(X,Y):x.moveTo(X,Y);on=true}x.stroke()};
 D.truth[s][0].t.forEach((_,k)=>line(i=>D.truth[s][i].t[k].v,'#6fdc8c'));const r=res(s);if(r)line(i=>r.frames[i]?r.frames[i].iou:null,'#ffb454');
-x.fillStyle='#fff';x.fillRect(f/(n-1)*W-1,0,2,H)}
+x.fillStyle='#fff';x.fillRect(f/Math.max(1,n-1)*W-1,0,2,H)}
 $('s').oninput=e=>{f=+e.target.value;draw()};$('gt').onchange=$('es').onchange=$('tr').onchange=draw;
 $('play').onclick=()=>{if(timer){clearInterval(timer);timer=null}else timer=setInterval(()=>{f=(f+1)%C.frames;draw()},1000/C.fps);$('play').textContent=timer?'Pause':'Play'};
 $('tl').onclick=e=>{f=Math.round(e.offsetX/$('tl').clientWidth*(C.frames-1));draw()};

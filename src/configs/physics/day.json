@@ -1,0 +1,15 @@
+{
+  "about": "Mild overcast day. Unlisted env values use the Env defaults in src/scenarios.py.",
+  "env": {
+    "cloudiness": 0.7
+  },
+  "bird": {
+    "scale": 1.0,
+    "albedo": [
+      0.20,
+      0.16,
+      0.12
+    ],
+    "warmth": 0.35
+  }
+}

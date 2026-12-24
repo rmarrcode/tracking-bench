@@ -82,40 +82,7 @@ class Animal:
         return np.einsum("tij,ptj->pti", R, C) + p, np.einsum("tij,ptjk->ptik", R, Q)
 
 
-Z, Y = np.array([0., 0, 1]), np.array([0., 1, 0])
-
-
-class Quadruped(Animal):
-    """Deer proportions at scale 1 (about 1.0 m at the shoulder). Gait is driven by distance walked."""
-    centre_height = 0.85
-    radius = 1.3
-    stride = 1.5
-
-    def parts(self, t):
-        d = self.path._i(t, self.path.dist) / self.scale
-        ph = 2 * np.pi * d / self.stride
-        speed = np.linalg.norm(self.path.vel(t), axis=-1) / self.scale
-        amp = 0.5 * np.clip(speed / 1.2, 0, 1)
-        nod = 0.04 * np.sin(2 * ph) * np.clip(speed, 0, 1) + 0.03 * np.sin(1.3 * t)
-        P = lambda x, y, z: np.stack(np.broadcast_arrays(x + 0 * t, y + 0 * t, z + 0 * t), -1)
-        out = [
-            (link(P(-.55, 0, .92), P(.5, 0, .95), .19, .23, Z), 1.0, 1.0),
-            (link(P(.15, 0, .93), P(.6, 0, 1.0), .17, .22, Z), 1.05, 1.05),
-            (link(P(.5, 0, 1.0), P(.82, 0, 1.38 + nod), .08, .11, Z), 1.1, 1.1),
-            (link(P(.75, 0, 1.44 + nod), P(1.10, 0, 1.34 + nod), .07, .085, Z), 1.0, 1.35),
-            (link(P(.76, .06, 1.5 + nod), P(.72, .17, 1.63 + nod), .03, .045, Z), 1.2, 1.2),
-            (link(P(.76, -.06, 1.5 + nod), P(.72, -.17, 1.63 + nod), .03, .045, Z), 1.2, 1.2),
-            (link(P(-.6, 0, 1.0), P(-.72, 0, .82), .05, .06, Z), 2.6, .8),
-        ]
-        for x, y, off in ((.42, .11, 0), (.42, -.11, np.pi), (-.48, .11, 1.5*np.pi), (-.48, -.11, .5*np.pi)):
-            a = amp * np.sin(ph + off)
-            k = a - 0.7 * amp * np.clip(np.cos(ph + off), 0, 1)
-            hip = P(x, y, .82)
-            knee = hip + .42 * np.stack([np.sin(a), 0 * t, -np.cos(a)], -1)
-            foot = knee + .40 * np.stack([np.sin(k), 0 * t, -np.cos(k)], -1)
-            out.append((link(hip, knee, .075, .06, Y), .9, .8))
-            out.append((link(knee, foot, .035, .03, Y), .7, .5))
-        return out
+Z = np.array([0., 0, 1])
 
 
 class Bird(Animal):

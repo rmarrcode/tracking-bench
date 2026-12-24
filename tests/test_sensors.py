@@ -1,18 +1,18 @@
 import numpy as np
 import pytest
-from p1sim import render
-from p1sim.atmosphere import tilt_sigma
-from p1sim.scenarios import build
-from p1sim.sensors import SENSORS, demosaic, radiance_to_temp, temp_to_radiance
+from src import render
+from src.atmosphere import tilt_sigma
+from src.sensors import SENSORS, demosaic, radiance_to_temp, temp_to_radiance
+from util import build
 
 
 def make(name, sensor, arts, **over):
-    w, cams, _ = build(name, 0, over)
+    w, cams, _ = build(name, **over)
     return SENSORS[sensor](w, *cams[sensor], frozenset(arts), 0, 30.)
 
 
 def test_shot_noise_follows_photon_transfer_curve():
-    s = make("meadow_deer", "visible", ["noise"], **{"visible.samples": 1})
+    s = make("bird_climb", "visible", ["noise"], **{"visible.samples": 1})
     a, b = (s.capture(i, 1.0)["raw"].astype(float) for i in (1, 2))   # same instant, new noise
     mean, half = (a + b) / 2 - s.cfg["black_dn"], (a - b) ** 2 / 2
     dn_per_e = (4095 - s.cfg["black_dn"]) / s.cfg["full_well_e"]
@@ -22,14 +22,14 @@ def test_shot_noise_follows_photon_transfer_curve():
 
 
 def test_thermal_temporal_noise_matches_netd():
-    s = make("meadow_deer", "thermal", ["noise"])
+    s = make("bird_climb", "thermal", ["noise"])
     a, b = (s.capture(i, 1.0)["raw"].astype(float) for i in (1, 2))
     want = s.cfg["netd_k"] * np.sqrt(1 + .35 ** 2 + .25 ** 2) / s.cfg["k_per_count"]
     assert (a - b).std() / np.sqrt(2) == pytest.approx(want, rel=.1)
 
 
 def test_shimmer_rms_matches_turbulence_theory():
-    s = make("heat_haze", "visible", ["turbulence"])
+    s = make("bird_flyby/heat", "visible", ["turbulence"], **{"visible.fov": 2.5})
     L = np.full(s.shape, 400.)
     rms = np.sqrt(np.mean([(s.turb.field(t, L) ** 2).mean() for t in np.arange(0, 40, 1.7)]))
     want = tilt_sigma(s.world.env.cn2, 400, s.cam.aperture_m) / s.cam.ifov
@@ -48,7 +48,7 @@ def test_demosaic_keeps_channel_order():
 
 
 def test_nuc_freezes_then_recovers():
-    s = make("dusk_foxes", "thermal", ["nuc", "noise"], **{"thermal.age_since_nuc_s": 59.95, "thermal.nuc_freeze_s": .1})
+    s = make("bird_flyby/dusk", "thermal", ["nuc", "noise"], **{"thermal.age_since_nuc_s": 59.95, "thermal.nuc_freeze_s": .1})
     f = [s.capture(i, i / 30) for i in range(8)]
     flags = [x["meta"]["nuc"] for x in f]
     k = flags.index(True)
@@ -58,8 +58,8 @@ def test_nuc_freezes_then_recovers():
 
 
 def test_fixed_pattern_drift_resets_at_nuc():
-    s = make("dusk_foxes", "thermal", ["fixed_pattern"], **{"thermal.fpn_drift_k_per_s": .05})
-    clean = make("dusk_foxes", "thermal", [])
+    s = make("bird_flyby/dusk", "thermal", ["fixed_pattern"], **{"thermal.fpn_drift_k_per_s": .05})
+    clean = make("bird_flyby/dusk", "thermal", [])
     ref = clean.capture(0, 0.)["raw"].astype(float)
     aged = (s.capture(0, 0.)["raw"] - ref).std()
     s.last_nuc = 0.
@@ -67,7 +67,7 @@ def test_fixed_pattern_drift_resets_at_nuc():
 
 
 def test_auto_exposure_lags_a_lighting_step():
-    s = make("meadow_deer", "visible", ["auto_exposure"], **{"visible.samples": 1, "env.cloud_transit": 0.})
+    s = make("bird_climb", "visible", ["auto_exposure"], **{"visible.samples": 1, "env.cloud_transit": 0.})
     te = s.te
     s.world.env.sun_lux /= 4
     s.world.env.sky_lux /= 4
@@ -79,11 +79,11 @@ def test_auto_exposure_lags_a_lighting_step():
 
 
 def test_dusk_uses_long_exposure_and_gain():
-    s = make("dusk_foxes", "visible", [])
+    s = make("bird_flyby/dusk", "visible", [])
     assert s.te == pytest.approx(.016) and s.gain > 4
 
 
 def test_toggling_one_artifact_leaves_other_noise_unchanged():
-    a = make("dusk_foxes", "thermal", ["noise"]).gen("noise", 3).standard_normal(4)
-    b = make("dusk_foxes", "thermal", ["noise", "defects", "nuc"]).gen("noise", 3).standard_normal(4)
+    a = make("bird_flyby/dusk", "thermal", ["noise"]).gen("noise", 3).standard_normal(4)
+    b = make("bird_flyby/dusk", "thermal", ["noise", "defects", "nuc"]).gen("noise", 3).standard_normal(4)
     assert (a == b).all()

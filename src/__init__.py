@@ -1,1 +1,1 @@
-"""p1sim: lightweight 3D passive-sensing simulator and visual-tracking benchmark."""
+"""Bird tracking bench: passive-camera 3D simulator, tracking benchmark and position prediction."""

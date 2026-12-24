@@ -1,0 +1,22 @@
+{
+  "about": "3 lux: the visible camera is photon-starved.",
+  "env": {
+    "sun_lux": 0.0,
+    "sky_lux": 3.0,
+    "sun_el": 20,
+    "air_c": 8,
+    "ground_dt": 1.0,
+    "ground_sd": 0.6,
+    "solar_dt": 1.0,
+    "sky_c": -40
+  },
+  "bird": {
+    "scale": 1.0,
+    "albedo": [
+      0.20,
+      0.16,
+      0.12
+    ],
+    "warmth": 0.35
+  }
+}

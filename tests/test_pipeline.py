@@ -2,22 +2,20 @@ import json
 import cv2
 import numpy as np
 import pytest
-from p1sim.evaluate import evaluate, iou, load_truth
-from p1sim.simulate import simulate
-from p1sim.viewer import write_viewer
+from src.evaluate import evaluate, iou, load_truth
+from src.interface import Observation
+from util import observe
 
-FAST = {"visible.samples": 1, "thermal.samples": 1}
+DROPPY = {"visible.drop_prob": .3}
 
 
 @pytest.fixture(scope="module")
 def run(tmp_path_factory):
-    return simulate("dusk_foxes", tmp_path_factory.mktemp("r") / "a", frames=8, log=None, raw=True,
-                    overrides={**FAST, "visible.drop_prob": .3})
+    return observe("bird_flyby", 8, **DROPPY).save(tmp_path_factory.mktemp("r") / "a", log=None, raw=True)
 
 
 def test_same_seed_same_bytes(run, tmp_path):
-    again = simulate("dusk_foxes", tmp_path / "b", frames=8, log=None, raw=True,
-                     overrides={**FAST, "visible.drop_prob": .3})
+    again = observe("bird_flyby", 8, **DROPPY).save(tmp_path / "b", log=None, raw=True)
     files = sorted(p.relative_to(run) for p in run.glob("sensor/**/*") if p.is_file())
     assert files and all((run / p).read_bytes() == (again / p).read_bytes() for p in files)
 
@@ -46,16 +44,16 @@ def test_truth_boxes_agree_with_masks_and_depth(run):
 
 
 def test_evaluate_and_viewer(run):
-    r = evaluate(run, "thermal", "ncc", 0)
-    delivered = sum(f["delivered"] for f in load_truth(run, "thermal"))
-    assert r["frames_scored"] == delivered - 1 and r["auc"] > .5
-    assert "/*DATA*/" not in write_viewer(run).read_text()
+    r = evaluate(run, "visible", "ncc", 0)
+    delivered = sum(f["delivered"] for f in load_truth(run, "visible"))
+    assert r["frames_scored"] == delivered - 1 and r["auc"] > .3  # beating wings keep a fixed template from fitting well
+    assert "/*DATA*/" not in Observation.write_viewer(run).read_text()
 
 
 def test_refuses_to_overwrite_foreign_directory(tmp_path):
     (tmp_path / "notes.txt").write_text("mine")
     with pytest.raises(FileExistsError):
-        simulate("dusk_foxes", tmp_path, frames=1, log=None)
+        observe("bird_flyby", 1).save(tmp_path, log=None)
     assert (tmp_path / "notes.txt").exists()
 
 

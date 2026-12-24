@@ -72,14 +72,14 @@ def evaluate(run, sensor, tracker="ncc", target=0, save=True):
 
 
 def table(rows, label="run"):
-    cols = [(label, 34), ("sensor", 8), ("tracker", 8), ("tgt", 4), ("AUC", 6), ("IoU>.5", 7), ("report", 7),
+    cols = [(label, 34), ("sensor", 10), ("tracker", 8), ("tgt", 4), ("AUC", 6), ("IoU>.5", 7), ("report", 7),
             ("err px", 7), ("err/size", 9), ("hidden", 7), ("false", 6)]
     line = "".join(n.ljust(w) for n, w in cols)
     print(line + "\n" + "-" * len(line))
     fmt = lambda v, p: "-" if v is None else f"{v:.{p}f}"
     for lab, r in rows:
         if "error" in r:
-            print(lab.ljust(34) + r["sensor"].ljust(8) + r["tracker"].ljust(8) + f"{r['target']:<4}" + r["error"])
+            print(lab.ljust(34) + r["sensor"].ljust(10) + r["tracker"].ljust(8) + f"{r['target']:<4}" + r["error"])
             continue
         vals = [lab, r["sensor"], r["tracker"][:7], str(r["target"]), fmt(r["auc"], 2), fmt(r["success_50"], 2),
                 fmt(r["reported"], 2), fmt(r["median_err_px"], 1), fmt(r["median_err_rel"], 3),

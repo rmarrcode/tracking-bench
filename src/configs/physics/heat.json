@@ -1,0 +1,25 @@
+{
+  "about": "Hot midday: strong shimmer, haze, and little thermal contrast.",
+  "env": {
+    "sun_el": 62,
+    "sun_lux": 95000,
+    "sky_lux": 16000,
+    "cn2": 8E-13,
+    "wind": 1.5,
+    "visibility_m": 9000,
+    "air_c": 31,
+    "ground_dt": 11,
+    "ground_sd": 2.0,
+    "solar_dt": 9,
+    "sky_c": -25
+  },
+  "bird": {
+    "scale": 1.0,
+    "albedo": [
+      0.20,
+      0.16,
+      0.12
+    ],
+    "warmth": 0.35
+  }
+}

@@ -1,9 +1,10 @@
 import numpy as np
 import pytest
-from p1sim import render
-from p1sim.render import Camera
-from p1sim.scenarios import SCENARIOS, build
-from p1sim.world import Path
+from src import render
+from src.render import Camera
+from src.scenarios import SCENARIOS
+from src.world import Path
+from util import build
 
 
 def cam(aim, fov=20.0, k1=-.05, shake=None):
@@ -22,7 +23,7 @@ def test_projection_inverts_rays_including_distortion():
 
 @pytest.mark.parametrize("name", SCENARIOS)
 def test_truth_centre_lands_on_the_target_at_the_right_depth(name):
-    w, cams, _ = build(name, 0)
+    w, cams, _ = build(name)
     c, cfg = cams["visible"]
     line, t0 = cfg["readout_ms"] * 1e-3 / c.h, 1.0
     a = w.animals[0]
@@ -36,7 +37,7 @@ def test_truth_centre_lands_on_the_target_at_the_right_depth(name):
 
 def test_rolling_shutter_shear_matches_pan_rate():
     """A pole seen by a panning camera leans by pan rate x readout time."""
-    w, _, _ = build("meadow_deer", 0)
+    w, _, _ = build("bird_climb")
     c = cam([(0, -5, 50, 2), (1, 5, 50, 2), (2, 15, 50, 2)], k1=0)
     line = 60e-6
     pole = lambda h: (lambda t: np.tile([0., 50, h], (len(np.atleast_1d(t)), 1)))
@@ -51,7 +52,7 @@ def test_rolling_shutter_shear_matches_pan_rate():
 
 
 def test_visibility_fraction_never_exceeds_one_and_occlusion_happens():
-    w, cams, _ = build("bird_flyby", 0)
+    w, cams, _ = build("bird_flyby")
     c = cams["thermal"][0]
     seen = []
     for t in np.arange(3, 4, .125):

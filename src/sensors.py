@@ -25,9 +25,10 @@ _pool = ThreadPoolExecutor(int(os.environ.get("P1SIM_THREADS", min(4, os.cpu_cou
 
 
 class Sensor:
-    name = ""
+    kind = ""
 
-    def __init__(self, world, cam, cfg, artifacts, seed, fps):
+    def __init__(self, world, cam, cfg, artifacts, seed, fps, name=None):
+        self.name = name or self.kind  # also names the random streams, so two cameras get independent noise
         self.world, self.cam, self.cfg, self.on = world, cam, cfg, artifacts
         self.seed, self.fps = seed, fps
         self.line = cfg["readout_ms"] * 1e-3 / cam.h if "rolling_shutter" in artifacts else 0.0
@@ -79,7 +80,7 @@ class Sensor:
 
 
 class VisibleCamera(Sensor):
-    name, lam = "visible", VIS_LAMBDA
+    kind, lam = "visible", VIS_LAMBDA
 
     def __init__(self, *a):
         super().__init__(*a)
@@ -269,7 +270,7 @@ def radiance_to_temp(L):
 
 
 class ThermalCamera(Sensor):
-    name, lam = "thermal", IR_LAMBDA
+    kind, lam = "thermal", IR_LAMBDA
     mid_offset = 0.0
 
     def __init__(self, *a):
