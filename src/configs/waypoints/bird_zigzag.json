@@ -1,0 +1,59 @@
+{
+  "about": "Weaves from side to side every 3 s while receding by 60 m, so its direction and bank keep reversing.",
+  "duration_s": 12.0,
+  "bird": [
+    [
+      -1,
+      -3,
+      707,
+      8
+    ],
+    [
+      1,
+      10,
+      717,
+      8.5
+    ],
+    [
+      4,
+      -10,
+      732,
+      9.5
+    ],
+    [
+      7,
+      10,
+      747,
+      9
+    ],
+    [
+      10,
+      -10,
+      762,
+      10
+    ],
+    [
+      13,
+      10,
+      777,
+      10.5
+    ]
+  ],
+  "focus": [
+    0,
+    785
+  ],
+  "flora": {
+    "focus": [
+      0,
+      800
+    ],
+    "clear": [
+      -22,
+      22,
+      735,
+      787
+    ],
+    "trees": 30
+  }
+}

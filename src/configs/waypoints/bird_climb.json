@@ -1,98 +1,64 @@
 {
-  "about": "Takes off near the ground, climbs from a vegetation background into open sky while receding.",
-  "duration_s": 6.0,
+  "about": "Takes off, climbs from a vegetation background towards open sky while receding by 60 m.",
+  "duration_s": 10.0,
   "bird": [
     [
       -1,
       14,
-      30,
+      580,
       1.0
     ],
     [
       1,
       7,
-      34,
-      3.0
+      584,
+      2.5
     ],
     [
       3,
       -2,
-      41,
-      8.0
+      591,
+      7.0
     ],
     [
       5,
       -9,
-      50,
-      14.0
-    ],
-    [
-      7,
-      -14,
-      61,
-      20.0
-    ]
-  ],
-  "camera": [
-    [
-      -1,
-      0,
-      0,
-      2.2
-    ],
-    [
-      8,
-      1.5,
-      0,
-      2.2
-    ]
-  ],
-  "aim": [
-    [
-      -1,
-      12.5,
-      30,
-      1.6
-    ],
-    [
-      1,
-      6,
-      34,
-      3.4
-    ],
-    [
-      3,
-      -1,
-      41,
-      7.2
-    ],
-    [
-      5,
-      -8,
-      50,
+      600,
       13.0
     ],
     [
       7,
-      -13,
-      61,
-      19.0
+      -14,
+      611,
+      20.0
+    ],
+    [
+      9,
+      -18,
+      624,
+      28.0
+    ],
+    [
+      11,
+      -21,
+      638,
+      36.0
     ]
   ],
   "focus": [
     0,
-    50
+    600
   ],
   "flora": {
     "focus": [
       0,
-      62
+      612
     ],
     "clear": [
       -22,
       22,
-      -10,
-      56
+      540,
+      606
     ],
     "trees": 30
   }

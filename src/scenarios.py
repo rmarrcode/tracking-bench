@@ -12,27 +12,32 @@ from .world import Bird, Path, World
 CONFIGS = FilePath(__file__).parent / "configs"
 SCENARIOS = tuple(sorted(p.stem for p in (CONFIGS / "waypoints").glob("*.json")))
 PHYSICS = tuple(sorted(p.stem for p in (CONFIGS / "physics").glob("*.json")))
+SETUPS = tuple(sorted(p.name for p in (CONFIGS / "sensors").iterdir() if p.is_dir()))
 
-# Mounting shared by both cameras. sway_mrad and tones [[Hz, mrad], ...] are platform vibration.
-MOUNT = dict(fov=20.0, sway_mrad=2.0, tones=[[17, .7], [31, .4]])
+# Mounting shared by both camera types: a stabilised long-range pan-tilt head. sway_mrad and tones
+# [[Hz, mrad], ...] are the residual platform vibration.
+MOUNT = dict(sway_mrad=.15, tones=[[17, .05], [31, .03]])
 
+# Telephoto lenses for birds 500 m to 1 km away. A 1.5 m bird covers about 4 thermal pixels head-on at 1 km and
+# about 100 visible pixels at 500 to 600 m (area of its mask, which swings about 2x through a wing beat).
 VISIBLE = dict(
     **MOUNT,
-    width=480, height=360, pitch_um=6.0, fnum=5.6, k1=-.03, samples=4, readout_ms=16.0,
+    fov=1.7, width=480, height=360, pitch_um=6.0, fnum=5.6, k1=-.03, samples=4, readout_ms=16.0,
     bits=12, full_well_e=15000, black_dn=64, qe=[.32, .48, .36], transmission=.88,
     read_noise_e=2.5, adc_noise_e=5.0, row_noise_e=.8, dark_e_per_s=8, prnu=.01, dsnu_e=1.5, col_fpn_e=.7,
     hot_ppm=250, hot_e_per_s=1500, rts_ppm=150,
-    max_exposure_ms=16.0, max_gain=24.0, ae_target=.17, ae_speed=.18,
+    min_exposure_ms=.03, max_exposure_ms=16.0, min_gain=1.0, max_gain=24.0, ae_target=.17, ae_speed=.18,
     defocus_px=.45, mech_vignette=.18, veiling_glare=.03, lateral_ca=.0012, dust_spots=3,
-    sharpen=.6, jpeg_quality=82, drop_prob=.012)
+    sharpen=.6, jpeg_quality=82, drop_prob=.012, outages_per_s=0.0, outage_s=.3)
 
 THERMAL = dict(
     **MOUNT,
-    width=160, height=120, pitch_um=12.0, fnum=1.1, k1=-.04, samples=4, readout_ms=12.0,
+    fov=1.0, width=160, height=120, pitch_um=12.0, fnum=1.1, k1=-.04, samples=4, readout_ms=12.0,
     netd_k=.05, k_per_count=.02, time_constant_ms=10.0, defocus_px=.35,
     fpn_k=.05, fpn_drift_k_per_s=.006, gain_nonuniformity=.004, dead_ppm=400, dead_offset_k=12.0,
     shading_residual=.1, narcissus_k=.12, housing_c=30.0, housing_drift_k=2.0,
-    nuc_interval_s=60.0, nuc_freeze_s=.4, age_since_nuc_s=56.0, agc_min_span_k=4.0, drop_prob=.005)
+    nuc_interval_s=60.0, nuc_freeze_s=.4, age_since_nuc_s=56.0, agc_min_span_k=4.0, drop_prob=.005,
+    outages_per_s=0.0, outage_s=.3)
 
 
 @dataclass
@@ -103,7 +108,8 @@ def bush(out, g, x, y):
 
 
 class ScenarioConfig:
-    """One bird flight: a waypoints file (bird, camera platform, landscape) and a physical constants file."""
+    """One bird flight: a waypoints file (bird path, landscape) and a physical constants file. Cameras are in
+    SensorConfig."""
 
     def __init__(self, waypoints_path, physical_constants_path=CONFIGS / "physics" / "day.json", seed=0, env=None):
         self.waypoints_path = FilePath(waypoints_path)
@@ -117,7 +123,7 @@ class ScenarioConfig:
             raise KeyError(f"unknown env settings {sorted(unknown)}")
         self.env = Env(**env)
         self.bird = physics["bird"]
-        self.name = self.waypoints_path.stem
+        self.flight = self.name = self.waypoints_path.stem
         if self.physical_constants_path.stem != "day":
             self.name += "_" + self.physical_constants_path.stem
         self.duration = self.waypoints["duration_s"]
@@ -139,10 +145,17 @@ class ScenarioConfig:
 
 
 class SensorConfig:
-    """Any number of cameras on one platform.
+    """Any number of cameras, each placed and pointed in world coordinates.
 
-    sensors: {name: {"type": "visible" or "thermal", "offset": [east, north, up] metres, any setting: value}}
-    Unlisted settings use VISIBLE or THERMAL above.
+    sensors: {name: {"type": "visible" or "thermal",
+                     "position": [east, north, up] metres, or keyframes [[t, east, north, up], ...],
+                     "angles": [azimuth, elevation, roll] degrees, or keyframes [[t, azimuth, elevation, roll], ...],
+                     any setting: value}}
+    Azimuth is clockwise from north, elevation is above the horizontal, roll is clockwise as seen from behind the
+    camera. Keyframes are joined by a smooth curve and held before the first and after the last; angles are not
+    wrapped, so write 370 rather than 10 to keep turning past north. Unlisted settings use VISIBLE or THERMAL above.
+
+    Positions are absolute, so a set of sensors belongs to one place: src/configs/sensors/<setup>/<flight>.json.
     """
     DEFAULTS = dict(visible=VISIBLE, thermal=THERMAL)
 
@@ -154,27 +167,56 @@ class SensorConfig:
             if not re.fullmatch(r"[a-z][a-z0-9]*", name):  # names become file names
                 raise ValueError(f"sensor name {name!r} must be lower-case letters and digits")
             given = dict(given)
-            kind, offset = given.pop("type"), given.pop("offset", (0, 0, 0))
+            kind = given.pop("type")
             if kind not in self.DEFAULTS:
                 raise ValueError(f"unknown sensor type {kind!r}; choose from {sorted(self.DEFAULTS)}")
+            pose = {k: _keyframes(name, k, given.pop(k, None)) for k in ("position", "angles")}
             unknown = set(given) - set(self.DEFAULTS[kind])
             if unknown:
                 raise KeyError(f"unknown {kind} settings {sorted(unknown)}")
-            self.sensors[name] = dict(type=kind, offset=[float(q) for q in offset],
-                                      **copy.deepcopy({**self.DEFAULTS[kind], **given}))
+            self.sensors[name] = dict(type=kind, **pose, **copy.deepcopy({**self.DEFAULTS[kind], **given}))
 
     @classmethod
-    def default(cls, names=("visible", "thermal"), overrides=None):
-        """One camera per type named. overrides: {"visible": {"samples": 1}, ...}"""
-        return cls({n: dict(type=n, **(overrides or {}).get(n, {})) for n in names})
+    def named(cls, setup, flight, overrides=None):
+        """Sensors from src/configs/sensors/<setup>/<flight>.json, or from <setup>/<flight>.json if setup is a folder.
+        flight: a waypoints name or a ScenarioConfig. overrides: {"visible": {"samples": 1}, ...}"""
+        flight = getattr(flight, "flight", flight)
+        folder = FilePath(setup) if FilePath(setup).is_dir() else CONFIGS / "sensors" / setup
+        path = folder / f"{flight}.json"
+        if not path.exists():
+            raise ValueError(f"no sensors for {flight!r} in {folder}: sensor positions are absolute, "
+                             f"so each flight needs its own file there")
+        return cls.from_file(path, overrides)
 
     @classmethod
-    def from_file(cls, path):
-        return cls(json.loads(FilePath(path).read_text()))
+    def default(cls, flight, overrides=None):
+        """One visible camera about 1 km from the bird, on a moving, panning platform, as set up for that flight."""
+        return cls.named("default", flight, overrides)
+
+    @classmethod
+    def from_file(cls, path, overrides=None):
+        cams = json.loads(FilePath(path).read_text())
+        for name, over in (overrides or {}).items():
+            if name not in cams:
+                raise KeyError(f"no sensor called {name!r}; choose from {sorted(cams)}")
+            cams[name] = {**cams[name], **over}
+        return cls(cams)
 
     def camera(self, name, scenario):
-        c, w = self.sensors[name], scenario.waypoints
-        base = np.array(w["camera"], float)
-        base[:, 1:] += c["offset"]
-        return Camera(c["width"], c["height"], c["fov"], c["pitch_um"], c["fnum"], c["k1"], Path(base),
-                      Path(w["aim"]), dict(sway_mrad=c["sway_mrad"], tones=c["tones"]), scenario.seed)
+        c = self.sensors[name]
+        return Camera(c["width"], c["height"], c["fov"], c["pitch_um"], c["fnum"], c["k1"], Path(c["position"]),
+                      Path(c["angles"]), dict(sway_mrad=c["sway_mrad"], tones=c["tones"]), scenario.seed)
+
+
+
+def _keyframes(sensor, key, value):
+    """A fixed [a, b, c] or keyframes [[t, a, b, c], ...] -> keyframes, times increasing."""
+    if value is None:
+        raise KeyError(f"sensor {sensor!r} needs {key!r}")
+    v = np.asarray(value, float)
+    if v.shape == (3,):
+        return [[0.0, *v.tolist()], [1.0, *v.tolist()]]
+    if v.ndim != 2 or v.shape[1] != 4 or len(v) < 2 or not np.isfinite(v).all() or (np.diff(v[:, 0]) <= 0).any():
+        raise ValueError(f"sensor {sensor!r} {key}: give three numbers, or at least two [t, a, b, c] rows "
+                         f"with times increasing")
+    return v.tolist()

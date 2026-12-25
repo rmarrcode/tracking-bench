@@ -23,7 +23,7 @@ def iou(a, b):
 def first_clear(truth, target):
     for f in truth:
         t = f["targets"][target]
-        if f["delivered"] and t["visibility"] > .85 and not t["truncated"] and t["visible_px"] >= 25:
+        if f["delivered"] and t["visibility"] > .85 and not t["truncated"] and t["visible_px"] >= 4:  # 2 x 2 px at 1 km
             return f["frame"], t["bbox_visible"]
     return None
 

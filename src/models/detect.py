@@ -3,19 +3,22 @@ import cv2
 import numpy as np
 from .base import PredictionModel
 
-SETTINGS = dict(  # window: background median, rad; level: least contrast, grey levels; close: gap bridged, px
-    visible=dict(window=.045, level=9, close=3),
-    thermal=dict(window=.050, level=9, close=5))
+SETTINGS = dict(  # window: background median, px; level: least contrast, grey levels, or `sigmas` x the noise if
+    # higher; close: gap bridged, px
+    visible=dict(window=61, level=9, sigmas=5, close=3),
+    thermal=dict(window=23, level=9, sigmas=5, close=5))
 
 
 def find_blobs(frame):
     """Patches that differ from their surroundings: pixel centres (N,2), angular size (N,), features (N,F), labels."""
     s, ifov = SETTINGS[frame.kind], 1 / frame.calibration["fx"]
     img = frame.image if frame.image.ndim == 3 else cv2.medianBlur(frame.image, 3)[..., None]
-    k = int(s["window"] / ifov) // 2 * 2 + 1
+    k = s["window"]
     back = cv2.medianBlur(img, k).reshape(img.shape)
     diff = img.astype(np.float32) - back
-    strong = (np.abs(diff).max(2) > s["level"]).astype(np.uint8)
+    # a narrow view spans few degrees, so the thermal AGC stretches noise past any fixed level: scale with it
+    level = max(s["level"], s["sigmas"] * 1.48 * np.median(np.abs(diff)))
+    strong = (np.abs(diff).max(2) > level).astype(np.uint8)
     strong = cv2.morphologyEx(strong, cv2.MORPH_CLOSE, np.ones((s["close"],) * 2, np.uint8))
     n, labels, stats, centres = cv2.connectedComponentsWithStats(strong, connectivity=8)
     x, y, w, h, area = stats[1:].T.astype(float)

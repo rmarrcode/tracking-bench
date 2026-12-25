@@ -1,8 +1,24 @@
 # Bird tracking bench
 
-A small 3D simulator for passive cameras watching a bird, with exact ground truth, a visual-tracking benchmark, and a
-way to train and test models that predict the bird's 3D position. It runs headless on NumPy and OpenCV; no GPU or game
-engine.
+A small 3D simulator for passive cameras watching a bird, with exact ground truth, a visual-tracking benchmark
+
+## Interface
+
+Observation(
+    ScenarioConfig(
+        waypoints_path,
+        physical_constants_path
+    ),
+    SensorConfig(
+        sensors
+    ),
+    ARTIFACTS = ("rolling_shutter", "motion_blur", "haze", "turbulence", "optics", "noise", "fixed_pattern",
+             "defects", "auto_exposure", "isp", "thermal_lag", "nuc", "drops"),
+    fps=30.0,
+    frames=100,
+    conditions=("partial_occlusion", "full_occlusion", "motion_blur", "low_resolution", "noise", "illumination",
+                "missing")    # any of these; none by default
+)
 
 ```
 3D world -> ray caster -> atmosphere -> optics -> detector -> readout / ISP -> tracker or model -> score against truth
@@ -16,19 +32,39 @@ python3.12 -m venv .venv && .venv/bin/pip install -r requirements.txt
 .venv/bin/python -m src predict --test bird_flyby    # train on the other flights, predict 3D position on this one
 .venv/bin/python -m src bench                        # every scenario, clean and degraded
 .venv/bin/python -m src ablate bird_flyby            # remove one artifact at a time
+.venv/bin/python -m src run bird_flyby --conditions full_occlusion,noise   # harder viewing; or --conditions all
+.venv/bin/python -m src stress bird_flyby            # each condition on its own, then all at once
 .venv/bin/python -m src eval runs/bird_flyby --tracker mymodule:MyTracker
 .venv/bin/python -m pytest -q
 ```
 
-Useful options: `--physics dusk`, `--sensors src/configs/sensors/stereo.json`, `--seed 3`, `--frames 60`,
+Useful options: `--physics dusk`, `--sensors stereo`, `--seed 3`, `--frames 60`,
 `--set env.cn2=2e-12`, `--set thermal.netd_k=0.1`; for `run`, also `--artifacts none`, `--artifacts=-haze,-turbulence`
-and `--raw` (16-bit counts).
+and `--raw` (16-bit counts). `thermal.*` settings and the thermal artifacts need a setup with a thermal camera, such as
+`--sensors dual`.
 
 | Flight (`src/configs/waypoints/`) | What it stresses |
 |---|---|
-| `bird_flyby` | fast pan, vibration, moving platform, passing behind a tree |
-| `bird_climb` | take-off in front of trees, then open sky, receding |
-| `bird_approach` | 80 m to 31 m head-on, so apparent size changes a lot |
+| `bird_flyby` | crossing: pan, vibration, moving platform, passing behind a tree |
+| `bird_climb` | take-off in front of trees, receding by 60 m (10 s); ends in open sky with `dual` and `stereo`, but against the hills from 1 km |
+| `bird_approach` | 1 km to 500 m head-on, so apparent size doubles (20 s) |
+| `bird_circle` | banked, climbing circles: seen from every side (12 s) |
+| `bird_dive` | steep dive from 60 m to 7 m, then levels out: fast tilt, sky to trees (8 s) |
+| `bird_landing` | slows and settles on the ground: no motion to go by at the end (10 s) |
+| `bird_recede` | straight away from the camera, tail-on (8 s) |
+| `bird_treeline` | low crossing behind three trees, two of them close together: repeated loss (8 s) |
+| `bird_uturn` | crosses, turns and crosses back: the pan reverses (10 s) |
+| `bird_zigzag` | weaves side to side every 3 s: direction and bank keep reversing (12 s) |
+
+| Sensors (`--sensors`) | |
+|---|---|
+| `default` | one visible camera about 1 km from the bird, which covers about 10 to 50 pixels (`bird_approach` starts at 1 km and closes to 500 m) |
+| `dual` | a visible and a thermal camera on one platform, 500 m to 1 km away |
+| `stereo` | two visible cameras 40 m apart, 500 m to 1 km away |
+
+The lenses are telephoto (visible 1.7°, thermal 1.0° across), so the
+1.5 m bird covers about 4 pixels in the thermal image at 1 km and about 100 in the visible image at 500 to 600 m
+(area of the visible mask, which swings about 2x through a wing beat). The mount is a stabilised tracking head.
 
 | Physics (`src/configs/physics/`) | |
 |---|---|
@@ -42,9 +78,10 @@ and `--raw` (16-bit counts).
 from src.interface import Observation, ScenarioConfig, SensorConfig, train_and_evaluate
 
 scenario = ScenarioConfig("my_waypoints.json", "my_physics.json")      # or ScenarioConfig.named("bird_flyby", "dusk")
-sensors = SensorConfig({"left": {"type": "visible", "offset": [-1.5, 0, 0]},   # metres east, north, up
-                        "right": {"type": "visible", "offset": [1.5, 0, 0]},
-                        "ir": {"type": "thermal", "fov": 30}})
+sensors = SensorConfig({"left": {"type": "visible", "position": [-20, 0, 2.5], "angles": [1.5, .3, 0]},
+                        "right": {"type": "visible", "position": [20, 0, 2.5], "angles": [-1.5, .3, 0]},
+                        "ir": {"type": "thermal", "fov": 8, "position": [[0, 0, 0, 2.5], [6, 6, 0, 2.5]],
+                               "angles": [[0, -3, .3, 0], [6, 3, .3, 0]]}})   # or SensorConfig.named("stereo", "bird_flyby")
 o = Observation(scenario, sensors)
 o.obs(1.5)              # {"left": Frame, "right": Frame, "ir": Frame}; None for a dropped frame
 o.save("runs/mine")     # then o.write_viewer("runs/mine"), o.export_images("runs/mine")
@@ -52,6 +89,14 @@ o.save("runs/mine")     # then o.write_viewer("runs/mine"), o.export_images("run
 flight = ScenarioConfig.named
 train_and_evaluate(["mean", "detect"], [flight("bird_climb"), flight("bird_approach")], [flight("bird_flyby")], sensors)
 ```
+
+Each sensor has an absolute `position` (metres east, north, up) and `angles` (degrees: azimuth clockwise from north,
+elevation above the horizontal, roll clockwise as seen from behind). Each is either three fixed numbers or keyframes
+`[[t, a, b, c], ...]`, joined smoothly and held before the first and after the last. Platform vibration is added on top.
+Because positions are absolute, a sensor setup has one file per flight: `src/configs/sensors/<setup>/<flight>.json`,
+for the setups listed above (`stereo` is 40 m wide because a narrow base measures nothing at these ranges).
+`--sensors` takes a setup name, your own folder of `<flight>.json` files, or a single JSON file. With fields of view this narrow, pointing is solved from the flight
+path: after changing a flight, run `python tools/aim.py <flight>` to rewrite its sensor files.
 
 A `Frame` has the image, timestamp, lens calibration and the exact camera pose, and nothing about the bird.
 `o.truth(t)` is for `fit` and scoring only.
@@ -88,7 +133,7 @@ auto_exposure isp thermal_lag nuc drops`. Each has its own random stream, so rem
 - `images/`: annotated side-by-side frames and `overview.png` (green = truth, orange = tracker). For existing runs:
   `python -m src images runs/<name>`.
 - `truth/`: camera pose; target position, velocity, range, bearing; visible and full (amodal) boxes; visible
-  fraction; masks (pixel value = target id); depth (16-bit PNG, centimetres, 0 = sky, saturates at 655 m).
+  fraction; masks (pixel value = target id); depth (16-bit PNG, decimetres, 0 = sky, saturates at 6.5 km).
 
 Truth accounts for rolling shutter: each target is solved at the instant its own row was exposed. Boxes and masks are
 geometric, so they do not include turbulent shimmer; `shimmer_px` gives the apparent offset at the target.
@@ -106,10 +151,43 @@ Each tracker is initialised once from truth and never re-seeded. IoU is measured
 
 ## Limits
 
-- `detect` with one viewpoint infers range from apparent size, so it is typically 6 to 11 m off at 30 to 80 m; the
-  `stereo.json` sensors bring that under 1 m. Trained on `day` only, it fails at `dusk` and barely helps in `heat`.
+- `detect` with one viewpoint infers range from apparent size, so it is typically 30% off (about 180 m at 600 m);
+  the `stereo` sensors bring that to about 25 m. Trained on `day` only, it fails at `dusk` and barely helps in `heat`.
 - Shapes are ellipsoids on flat ground, so appearance is simplified. Good for geometry and sensor
   effects; not evidence of how a learned detector performs on real footage.
 - Sensor values are typical of their class, not calibrated to a particular camera.
 - Turbulence uses standard strength formulas, but the spatial correlation of the shimmer is a tuning choice.
 - No rain, fog banks, lens flare or sound.
+
+## Experiments
+
+### Occlusion and degraded observations
+
+Conditions make an observation harder. They are off by default and combine freely:
+
+| Condition | What happens | Settings (defaults) |
+|---|---|---|
+| `partial_occlusion` | the bird passes behind a row of stems that hides about half of it | `at=.35 seconds=1.5 coverage=.5` |
+| `full_occlusion` | a bush hides the bird completely, then it reappears | `at=.8 seconds=1.0` |
+| `motion_blur` | 25 ms shutter and a mount that vibrates 3x as much | `shutter_ms=25 vibration=3` |
+| `low_resolution` | same view, half as many pixels across | `factor=2` |
+| `noise` | visible: gain held at 24x, so fewer photons; thermal: 0.2 K noise | `gain=24 netd_k=.2` |
+| `illumination` | clouds take up to 85% of the direct sun; exposure lags behind (visible only) | `depth=.85` |
+| `missing` | 10% single lost frames, plus gaps of about 0.3 s | `drop_prob=.1 outages_per_s=.8 outage_s=.3` |
+
+```sh
+python -m src run bird_flyby --conditions full_occlusion --set full_occlusion.seconds=2 --set 'full_occlusion.at=[.3,.8]'
+```
+```python
+o = Observation(scenario, sensors, conditions={"full_occlusion": {"seconds": 2}, "noise": {}})
+```
+
+- `at` is the middle of the event as a fraction of the observed time. Events are shortened to at most 30% (partial) or
+  20% (full) of that time. Observe at least 2 s (60 frames), or the tracker gets no clear view to start from.
+- The occluders are objects in the 3D world, 6 m in front of the bird, so masks, visible fraction and depth account
+  for them. They slide across the line of sight and may hang in mid-air: they are stand-ins, not scenery.
+- A missing frame is `None` from `obs(t)` and a gap in `sensor/`; the truth is still there.
+- A condition switches on the artifacts it works through, so `--artifacts none --conditions noise` isolates one.
+- `predict --conditions ...` applies them to both the training and the test flights.
+- Runs are saved as `runs/<flight>_<condition>`, or `runs/<flight>_combined` for several.
+

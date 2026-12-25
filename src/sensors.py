@@ -143,13 +143,19 @@ class VisibleCamera(Sensor):
 
     def _converge(self, rate):
         c = self.cfg
-        need = c["ae_target"] * c["full_well_e"] / rate
-        self.te = float(np.clip(need, 3e-5, c["max_exposure_ms"] * 1e-3))
-        self.gain = float(np.clip(need / self.te, 1, c["max_gain"]))
-        self.ev = np.log(self.te * self.gain)
+        self._expose(c["ae_target"] * c["full_well_e"] / rate)
+        self.ev = np.log(self.te * self.gain * self.nd)
+
+    def _expose(self, need):
+        """Split the wanted exposure x gain (s) into shutter time, gain and, if both are at their least, a grey filter."""
+        c = self.cfg
+        least = min(c["min_exposure_ms"] * 1e-3, 1 / self.fps)
+        self.te = float(np.clip(need / c["min_gain"], least, max(least, c["max_exposure_ms"] * 1e-3)))
+        self.gain = float(np.clip(need / self.te, c["min_gain"], max(c["min_gain"], c["max_gain"])))
+        self.nd = float(min(1., need / (self.te * self.gain))) if self.gain == c["min_gain"] else 1.
 
     def capture(self, i, t0):
-        c, on, te, gain = self.cfg, self.on, self.te, self.gain
+        c, on, te, gain, nd = self.cfg, self.on, self.te, self.gain, self.nd
         g0 = self.truth_pass(t0)
         rows = t0 + np.arange(self.cam.h) * self.line
         n = c["samples"]
@@ -162,7 +168,7 @@ class VisibleCamera(Sensor):
             img = self._lens(img)
         rate = self._rate(img)
 
-        e = np.take_along_axis(rate, self.bayer[..., None], 2)[..., 0] * te
+        e = np.take_along_axis(rate, self.bayer[..., None], 2)[..., 0] * te * nd
         if "fixed_pattern" in on:
             e = e * self.prnu
         e = e + c["dark_e_per_s"] * te
@@ -187,9 +193,7 @@ class VisibleCamera(Sensor):
         if "auto_exposure" in on:  # reacts to the previous frame, so lighting changes overshoot
             target = np.log(c["ae_target"] * c["full_well_e"] / self._meter(rate))
             self.ev += c["ae_speed"] * (target - self.ev)
-            need = np.exp(self.ev)
-            self.te = float(np.clip(need, 3e-5, c["max_exposure_ms"] * 1e-3))
-            self.gain = float(np.clip(need / self.te, 1, c["max_gain"]))
+            self._expose(np.exp(self.ev))
         return dict(image=self._isp(raw), raw=raw, meta=meta, truth=g0, disp=disp, te=te)
 
     def _lens(self, img):

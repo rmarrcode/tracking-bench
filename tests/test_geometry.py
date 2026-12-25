@@ -7,13 +7,14 @@ from src.world import Path
 from util import build
 
 
-def cam(aim, fov=20.0, k1=-.05, shake=None):
+def cam(angles, fov=20.0, k1=-.05, shake=None):
+    """Camera at (0, 0, 2); angles: [(t, azimuth, elevation, roll) degrees, ...]"""
     base = Path([(-1, 0, 0, 2), (20, 0, 0, 2)])
-    return Camera(320, 240, fov, 6, 4, k1, base, Path(aim), shake or dict(sway_mrad=0, tones=[]), 0)
+    return Camera(320, 240, fov, 6, 4, k1, base, Path(angles), shake or dict(sway_mrad=0, tones=[]), 0)
 
 
 def test_projection_inverts_rays_including_distortion():
-    c = cam([(-1, 0, 50, 2), (20, 0, 50, 2)])
+    c = cam([(-1, 10, 5, 3), (20, 10, 5, 3)])
     o, R = c.pose(0.)
     for v, u in ((0, 0), (17, 300), (120, 160), (239, 319)):
         P = o[0] + 37 * R[0] @ c.rays[v, u]
@@ -38,7 +39,8 @@ def test_truth_centre_lands_on_the_target_at_the_right_depth(name):
 def test_rolling_shutter_shear_matches_pan_rate():
     """A pole seen by a panning camera leans by pan rate x readout time."""
     w, _, _ = build("bird_climb")
-    c = cam([(0, -5, 50, 2), (1, 5, 50, 2), (2, 15, 50, 2)], k1=0)
+    pan = 6.0                                 # degrees per second, passing north at t = 1
+    c = cam([(0, -pan, 0, 0), (1, 0, 0, 0), (2, pan, 0, 0)], k1=0)
     line = 60e-6
     pole = lambda h: (lambda t: np.tile([0., 50, h], (len(np.atleast_1d(t)), 1)))
     lean = {}
@@ -46,9 +48,20 @@ def test_rolling_shutter_shear_matches_pan_rate():
         top, bot = (c.project_rolling(pole(h), lambda v: 1.0 + (np.asarray(v, float) - 120) * ln)[0] for h in (6, -2))
         lean[ln] = (bot - top)
     rows = lean[line][1]
-    o, d1 = c.base.pos(1.0), c.aim.vel(1.0)
-    rate = d1[0] / 50 * np.cos(np.arctan2(c.aim.pos(1.0)[0], 50)) ** 2 * c.f   # px/s
+    rate = np.radians(pan) * c.f              # px/s at the image centre
     assert lean[line][0] - lean[0][0] == pytest.approx(-rate * rows * line, rel=.05)
+
+
+@pytest.mark.parametrize("az,el,roll", [(0, 0, 0), (90, 0, 0), (30, 20, 0), (0, 0, 30), (-120, -10, 45)])
+def test_angles_point_the_camera(az, el, roll):
+    c = cam([(-1, az, el, roll), (20, az, el, roll)], k1=0)
+    o, R = c.pose(0.)
+    a, e, r = np.radians([az, el, roll])
+    fwd = [np.sin(a) * np.cos(e), np.cos(a) * np.cos(e), np.sin(e)]
+    assert np.allclose(o[0], [0, 0, 2]) and np.allclose(R[0][:, 2], fwd)
+    level_right = np.array([np.cos(a), -np.sin(a), 0])
+    assert R[0][:, 0] @ level_right == pytest.approx(np.cos(r))
+    assert R[0][2, 0] == pytest.approx(-np.sin(r) * np.cos(e))     # rolled clockwise, the right side dips
 
 
 def test_visibility_fraction_never_exceeds_one_and_occlusion_happens():

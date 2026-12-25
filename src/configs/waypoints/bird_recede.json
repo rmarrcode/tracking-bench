@@ -1,0 +1,59 @@
+{
+  "about": "Flies straight away from the camera for 95 m, the smallest view of the bird (tail-on).",
+  "duration_s": 8.0,
+  "bird": [
+    [
+      -1,
+      -7,
+      682,
+      6
+    ],
+    [
+      1,
+      -4,
+      706,
+      7
+    ],
+    [
+      3,
+      0,
+      730,
+      8.5
+    ],
+    [
+      5,
+      3,
+      754,
+      10
+    ],
+    [
+      7,
+      5,
+      778,
+      12
+    ],
+    [
+      9,
+      6,
+      802,
+      14
+    ]
+  ],
+  "focus": [
+    0,
+    790
+  ],
+  "flora": {
+    "focus": [
+      0,
+      825
+    ],
+    "clear": [
+      -20,
+      20,
+      750,
+      812
+    ],
+    "trees": 30
+  }
+}

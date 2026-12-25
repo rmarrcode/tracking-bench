@@ -1,0 +1,76 @@
+{
+  "about": "Low, level crossing behind three trees, two of them close together, so it is lost and found repeatedly.",
+  "duration_s": 8.0,
+  "bird": [
+    [
+      -1,
+      -50,
+      746,
+      4.5
+    ],
+    [
+      1,
+      -30,
+      745,
+      4.8
+    ],
+    [
+      3,
+      -10,
+      745,
+      4.4
+    ],
+    [
+      5,
+      10,
+      745,
+      4.7
+    ],
+    [
+      7,
+      30,
+      746,
+      4.5
+    ],
+    [
+      9,
+      50,
+      747,
+      4.8
+    ]
+  ],
+  "focus": [
+    0,
+    755
+  ],
+  "flora": {
+    "focus": [
+      0,
+      765
+    ],
+    "clear": [
+      -62,
+      62,
+      690,
+      753
+    ],
+    "trees": 34,
+    "extra": [
+      [
+        "tree",
+        -28,
+        737
+      ],
+      [
+        "tree",
+        0,
+        737
+      ],
+      [
+        "tree",
+        8,
+        738
+      ]
+    ]
+  }
+}

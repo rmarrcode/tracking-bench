@@ -2,13 +2,14 @@ from src.interface import Observation
 from src.scenarios import ScenarioConfig, SensorConfig
 
 
-def configs(name, **over):
-    """name: "waypoints" or "waypoints/physics"; over: {"env.cn2": ..., "visible.samples": ...}"""
+def configs(name, setup="dual", **over):
+    """name: "waypoints" or "waypoints/physics"; setup: "dual" has both camera types; over: {"env.cn2": ..., "visible.samples": ...}"""
     env, cams = {}, {}
     for key, val in over.items():
         group, field = key.split(".")
         (env if group == "env" else cams.setdefault(group, {}))[field] = val
-    return ScenarioConfig.named(*name.split("/"), env=env), SensorConfig.default(overrides=cams)
+    s = ScenarioConfig.named(*name.split("/"), env=env)
+    return s, SensorConfig.named(setup, s, cams)
 
 
 def build(name, **over):

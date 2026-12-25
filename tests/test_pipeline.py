@@ -40,12 +40,13 @@ def test_truth_boxes_agree_with_masks_and_depth(run):
         for t in f["targets"]:
             assert (mask == t["id"]).sum() == t["visible_px"]
             if t["visible_px"] > 20:
-                assert abs(np.median(depth[mask == t["id"]]) / 100 - t["range_m"]) < .5
+                assert abs(np.median(depth[mask == t["id"]]) / 10 - t["range_m"]) < .5
 
 
 def test_evaluate_and_viewer(run):
-    r = evaluate(run, "visible", "ncc", 0)
-    delivered = sum(f["delivered"] for f in load_truth(run, "visible"))
+    # thermal: at 740 m the visible bird is a 15 x 6 px streak on a textured hillside, which NCC soon loses
+    r = evaluate(run, "thermal", "ncc", 0)
+    delivered = sum(f["delivered"] for f in load_truth(run, "thermal"))
     assert r["frames_scored"] == delivered - 1 and r["auc"] > .3  # beating wings keep a fixed template from fitting well
     assert "/*DATA*/" not in Observation.write_viewer(run).read_text()
 

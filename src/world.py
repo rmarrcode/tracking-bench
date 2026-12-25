@@ -118,7 +118,7 @@ class Bird(Animal):
 class World:
     def __init__(self, seed, env, animals, static, focus):
         """static: list of (centre, radii, yaw, albedo, solar_gain, leafiness); focus: ground xy of interest."""
-        self.env, self.animals = env, animals
+        self.env, self.animals, self.occluders = env, animals, []
         yaw = np.array([s[2] for s in static])
         c, s, z, o = np.cos(yaw), np.sin(yaw), 0 * yaw, 0 * yaw + 1
         self.C = np.array([q[0] for q in static], float)
@@ -144,6 +144,16 @@ class World:
         self.focus = np.asarray(focus, float)
         self._bake_shadows()
 
+    def add_occluders(self, occluders):
+        """Moving foliage that can hide the animals: anything with .radii (P, 3) and .pose(t). Casts no shadow."""
+        n = sum(len(q.radii) for q in occluders)
+        self.occluders = self.occluders + list(occluders)
+        self.radii = np.concatenate([self.radii] + [q.radii for q in occluders])
+        self.albedo = np.concatenate([self.albedo, np.tile([.07, .12, .035], (n, 1))])
+        for key, value in dict(leaf=1., temp=self.env.air_c, solar=.5, obj=0).items():
+            old = getattr(self, key)
+            setattr(self, key, np.concatenate([old, np.full(n, value, old.dtype)]))
+
     def sun_level(self, t):
         """Fraction of direct sun as clouds pass, in [1 - cloud_transit, 1]."""
         s = sum(np.sin(2 * np.pi * f * t + p) for f, p in self._cloud) / 3
@@ -151,7 +161,7 @@ class World:
 
     def pose(self, t):
         n = len(t)
-        parts = [a.pose(t) for a in self.animals]
+        parts = [a.pose(t) for a in self.animals + self.occluders]
         C = np.concatenate([np.broadcast_to(self.C[:, None], (self.n_static, n, 3))] + [p[0] for p in parts])
         R = np.concatenate([np.broadcast_to(self.R[:, None], (self.n_static, n, 3, 3))] + [p[1] for p in parts])
         return C, R

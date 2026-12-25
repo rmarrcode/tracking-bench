@@ -5,10 +5,11 @@ import os
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 import cv2
+from .conditions import CONDITIONS, resolve
 from .evaluate import evaluate, load_truth, table
 from .interface import Observation, train_and_evaluate
 from .models import MODELS
-from .scenarios import PHYSICS, SCENARIOS, ScenarioConfig, SensorConfig
+from .scenarios import PHYSICS, SCENARIOS, SETUPS, ScenarioConfig, SensorConfig
 from .sensors import ARTIFACTS
 
 
@@ -34,20 +35,33 @@ def parse_set(items):
     return out
 
 
+def parse_conditions(text, settings):
+    """Moves NAME.KEY settings out of `settings` and into {condition: settings}."""
+    names = list(CONDITIONS) if text == "all" else [q for q in (text or "").split(",") if q and q != "none"]
+    on = {n: {} for n in names}
+    for key in [k for k in settings if k.partition(".")[0] in CONDITIONS]:
+        name, _, field = key.partition(".")
+        if name not in on:
+            raise SystemExit(f"--set {key} needs --conditions {name}")
+        on[name][field] = settings.pop(key)
+    try:
+        resolve(on)
+    except (TypeError, ValueError) as e:
+        raise SystemExit(str(e))
+    return on
+
+
 def configs(scenario, physics, seed, sensors, settings):
     """Scenario and sensor configs from command-line text. settings: {"env.cn2": value, "visible.samples": value}"""
-    if sensors.endswith(".json"):
-        cams = json.loads(Path(sensors).read_text())
-    else:
-        cams = {n: dict(type=n) for n in sensors.split(",")}
-    env = {}
+    env, over = {}, {}
     for key, val in settings.items():
         group, _, field = key.partition(".")
-        if group != "env" and group not in cams:
-            raise SystemExit(f"--set {key}: no sensor called {group!r}; choose env or one of {', '.join(cams)}")
-        (env if group == "env" else cams[group])[field] = val
+        (env if group == "env" else over.setdefault(group, {}))[field] = val
     try:
-        return ScenarioConfig.named(scenario, physics, seed=seed, env=env), SensorConfig(cams)
+        s = ScenarioConfig.named(scenario, physics, seed=seed, env=env)
+        if sensors.endswith(".json"):
+            return s, SensorConfig.from_file(sensors, over)
+        return s, SensorConfig.named(sensors, s, over)
     except (KeyError, ValueError) as e:
         raise SystemExit(e.args[0])
 
@@ -100,11 +114,16 @@ def main():
     common.add_argument("--physics", choices=PHYSICS, default="day")
     common.add_argument("--seed", type=int, default=0)
     common.add_argument("--frames", type=int)
-    common.add_argument("--sensors", default="visible,thermal", help="types, or a JSON file such as src/configs/sensors/stereo.json")
+    common.add_argument("--sensors", default="default",
+                        help=f"{' or '.join(SETUPS)} (one file per flight in src/configs/sensors/), a folder of "
+                             "<flight>.json files, or one JSON file")
     common.add_argument("--set", action="append", metavar="GROUP.KEY=VALUE", help="e.g. env.cn2=2e-12, thermal.netd_k=0.1")
     tracked = argparse.ArgumentParser(add_help=False)
     tracked.add_argument("--tracker", action="append", help="ncc, static or module:Class (repeatable)")
-    p = sub.add_parser("run", parents=[common, tracked], help="simulate one scenario, score it, write the viewer")
+    hard = argparse.ArgumentParser(add_help=False)
+    hard.add_argument("--conditions", metavar="NAMES", help=f"all, or a comma-separated list of {', '.join(CONDITIONS)}; "
+                      "tune with e.g. --set full_occlusion.seconds=2")
+    p = sub.add_parser("run", parents=[common, tracked, hard], help="simulate one scenario, score it, write the viewer")
     p.add_argument("scenario", choices=SCENARIOS)
     p.add_argument("--out")
     p.add_argument("--artifacts", default="all", help="all, none, a list, or removals: --artifacts=-noise,-haze")
@@ -119,7 +138,10 @@ def main():
     p = sub.add_parser("ablate", parents=[common, tracked], help="one scenario, removing one artifact at a time")
     p.add_argument("scenario", choices=SCENARIOS)
     p.add_argument("--workers", type=int, default=4)
-    p = sub.add_parser("predict", parents=[common], help="train models on some scenarios, score 3D position on others")
+    p = sub.add_parser("stress", parents=[common, tracked], help="one scenario under each condition, then all at once")
+    p.add_argument("scenario", choices=SCENARIOS)
+    p.add_argument("--workers", type=int, default=4)
+    p = sub.add_parser("predict", parents=[common, hard], help="train models on some scenarios, score 3D position on others")
     p.add_argument("--test", nargs="+", choices=SCENARIOS, required=True)
     p.add_argument("--train", nargs="+", choices=SCENARIOS, help="default: every scenario not in --test")
     p.add_argument("--test-physics", choices=PHYSICS, help="default: same as --physics")
@@ -134,6 +156,7 @@ def main():
         print("\nviewer:", Observation.write_viewer(a.run))
         return
     settings = parse_set(a.set)
+    on = parse_conditions("all" if a.cmd == "stress" else getattr(a, "conditions", None), settings)
     conf = lambda scenario, physics=a.physics: (scenario, physics, a.seed, a.sensors, settings)
     if a.cmd == "predict":
         train = a.train or [s for s in SCENARIOS if s not in a.test]
@@ -142,16 +165,24 @@ def main():
         os.environ["P1SIM_THREADS"] = "1"
         prediction_table(train_and_evaluate(
             a.model or list(MODELS), [configs(*conf(s))[0] for s in train],
-            [configs(*conf(s, a.test_physics or a.physics))[0] for s in a.test], configs(*conf(train[0]))[1],
-            workers=a.workers, frames=a.frames))
+            [configs(*conf(s, a.test_physics or a.physics))[0] for s in a.test],
+            {s: configs(*conf(s))[1] for s in set(train) | set(a.test)},
+            workers=a.workers, frames=a.frames, conditions=on))
         return
     trackers = a.tracker or ["ncc"]
     if a.cmd == "run":
-        o = Observation(*configs(*conf(a.scenario)), artifacts=parse_artifacts(a.artifacts), frames=a.frames)
-        out = o.save(a.out or f"runs/{o.scenario.name}", raw=a.raw, aux=not a.no_aux)
+        o = Observation(*configs(*conf(a.scenario)), artifacts=parse_artifacts(a.artifacts), frames=a.frames,
+                        conditions=on)
+        suffix = "" if not on else "_" + (next(iter(on)) if len(on) == 1 else "combined")
+        out = o.save(a.out or f"runs/{o.scenario.name}{suffix}", raw=a.raw, aux=not a.no_aux)
         table([(out.name, r) for r in score(out, trackers)])
         print("\nviewer:", o.write_viewer(out))
         print("images:", o.export_images(out, trackers[0].replace(":", ".")))
+        return
+    if a.cmd == "stress":
+        sets = [("normal", {})] + [(n, {n: q}) for n, q in on.items()] + [("all", on)]
+        batch([(f"{a.scenario}/{n}", conf(a.scenario), f"runs/stress/{a.scenario}_{a.physics}_{n}", False,
+                dict(frames=a.frames, conditions=q), trackers) for n, q in sets], a.workers)
         return
     if a.cmd == "bench":
         jobs = [(s, v, arts, f"runs/bench/{s}_{a.physics}_{v}", True)

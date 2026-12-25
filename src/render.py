@@ -5,9 +5,13 @@ from .world import ray_blocked
 
 
 class Camera:
-    """Intrinsics, lens distortion and a time-varying pose."""
+    """Intrinsics, lens distortion and a time-varying pose.
 
-    def __init__(self, width, height, fov_deg, pitch_um, fnum, k1, base, aim, shake, seed):
+    position: Path of world (east, north, up) metres. angles: Path of (azimuth clockwise from north, elevation above
+    horizontal, roll clockwise as seen from behind) in degrees. Platform shake is added on top.
+    """
+
+    def __init__(self, width, height, fov_deg, pitch_um, fnum, k1, position, angles, shake, seed):
         self.w, self.h = width, height
         self.f = width / 2 / np.tan(np.radians(fov_deg) / 2)   # pixels
         self.cx, self.cy, self.k1 = (width - 1) / 2, (height - 1) / 2, k1
@@ -15,7 +19,7 @@ class Camera:
         self.focal_m, self.fnum = self.f * self.pitch, fnum
         self.aperture_m = self.focal_m / fnum
         self.ifov = 1 / self.f
-        self.base, self.aim = base, aim
+        self.position, self.angles = position, angles
         # Platform vibration: hand/mast sway with a falling spectrum plus discrete tones.
         g = rng(seed, "shake")
         freqs = np.geomspace(.3, 25, 24)
@@ -38,15 +42,14 @@ class Camera:
     def pose(self, t):
         """Position (T,3) and rotation (T,3,3) with columns right, down, forward."""
         t = np.atleast_1d(np.asarray(t, float))
-        o = self.base.pos(t)
-        d = self.aim.pos(t) - o
+        o = self.position.pos(t)
+        az, el, roll = np.radians(self.angles.pos(t)).T
         j = [sum(a * np.sin(2*np.pi*f*t + p) for f, a, p in ax) for ax in self.shake]
-        az = np.arctan2(d[:, 0], d[:, 1]) + j[0]
-        el = np.arctan2(d[:, 2], np.hypot(d[:, 0], d[:, 1])) + j[1]
+        az, el, roll = az + j[0], el + j[1], roll + j[2]
         fwd = np.stack([np.sin(az)*np.cos(el), np.cos(az)*np.cos(el), np.sin(el)], -1)
         right = np.stack([np.cos(az), -np.sin(az), 0*az], -1)
         down = np.cross(fwd, right)
-        c, s = np.cos(j[2])[:, None], np.sin(j[2])[:, None]
+        c, s = np.cos(roll)[:, None], np.sin(roll)[:, None]
         return o, np.stack([c*right + s*down, c*down - s*right, fwd], -1)
 
     def project(self, P, t):

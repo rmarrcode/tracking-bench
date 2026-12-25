@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 import cv2
 import numpy as np
+from . import conditions as harder
 from . import render
 from .export import export_images
 from .models import load_model
@@ -65,18 +66,24 @@ class Observation:
     asking for a later time renders everything before it, and earlier times come from a cache.
     """
 
-    def __init__(self, scenario_config, sensor_config=None, artifacts=ARTIFACTS, fps=30.0, frames=None):
+    def __init__(self, scenario_config, sensor_config=None, artifacts=ARTIFACTS, fps=30.0, frames=None,
+                 conditions=()):
+        """conditions: names from src/conditions.py, or {name: {setting: value}}, e.g. {"full_occlusion": {"seconds": 2}}"""
         unknown = set(artifacts) - set(ARTIFACTS)
         if unknown:
             raise ValueError(f"unknown artifacts {sorted(unknown)}; choose from {ARTIFACTS}")
-        self.scenario, self.sensors = scenario_config, sensor_config or SensorConfig.default()
-        self.artifacts, self.fps = frozenset(artifacts), fps
+        self.conditions = harder.resolve(conditions)
+        self.scenario, self.sensors = harder.apply(self.conditions, scenario_config,
+                                                   sensor_config or SensorConfig.default(scenario_config))
+        self.artifacts, self.fps = frozenset(artifacts) | harder.artifacts_for(self.conditions), fps
         longest = int(round(scenario_config.duration * fps))
         self.frames = longest if frames is None else frames
         if not 1 <= self.frames <= longest:
             raise ValueError(f"frames must be 1 to {longest} for {scenario_config.name}")
-        self.world = scenario_config.world()
-        self.cameras = {n: self.sensors.camera(n, scenario_config) for n in self.sensors.sensors}
+        self.world = self.scenario.world()
+        self.cameras = {n: self.sensors.camera(n, self.scenario) for n in self.sensors.sensors}
+        self.world.add_occluders(harder.occluders(self.conditions, self.world.animals[0], list(self.cameras.values()),
+                                                  self.frames / fps))
         self.calibration = {n: self._calibration(n) for n in self.cameras}
         self._stream, self._cache = None, []
 
@@ -127,6 +134,7 @@ class Observation:
         seed, clocked = self.scenario.seed, "drops" in self.artifacts
         units = {n: SENSORS[c["type"]](self.world, self.cameras[n], c, self.artifacts, seed, self.fps, n)
                  for n, c in self.sensors.sensors.items()}
+        back = dict.fromkeys(units, 0.0)  # when the current outage of each sensor ends
         for i in range(self.frames):
             out = {}
             for name, s in units.items():
@@ -134,6 +142,11 @@ class Observation:
                 t0 = i / self.fps + (j.normal(0, 2e-4) if clocked else 0)
                 f = s.capture(i, t0)
                 delivered = not (clocked and i > 0 and j.uniform() < s.cfg["drop_prob"])
+                if clocked and i > 0 and s.cfg["outages_per_s"] > 0:
+                    q = rng(seed, name + "/outage", i)
+                    if i / self.fps >= back[name] and q.uniform() < s.cfg["outages_per_s"] / self.fps:
+                        back[name] = i / self.fps + s.cfg["outage_s"] * q.uniform(.5, 1.5)
+                    delivered = delivered and i / self.fps >= back[name]
                 stamp = t0 + (j.normal(0, 1e-4) if clocked and delivered else 0)
                 o, R = s.cam.pose(t0 + f["te"] / 2 + s.cam.cy * s.line)
                 out[name] = dict(unit=s, capture=f, t0=t0, delivered=delivered, stamp=round(stamp, 6),
@@ -163,6 +176,7 @@ class Observation:
         (out / "truth" / "run.json").write_text(json.dumps(dict(
             scenario=self.scenario.name, **self.scenario.describe(), seed=self.scenario.seed, fps=self.fps,
             frames=self.frames, sensors=names, artifacts=sorted(self.artifacts),
+            conditions=self.conditions,
             env=dataclasses.asdict(self.scenario.env), bird=self.scenario.bird,
             config=self.sensors.sensors, aux=aux), indent=1))
         lines = {n: ([], []) for n in names}
@@ -181,9 +195,9 @@ class Observation:
                     camera_rotation=r["rotation"].tolist(), targets=target_truth(r["unit"], f, r["t0"]))))
                 if aux:
                     cv2.imwrite(str(out / "truth" / f"{n}_mask" / fn), render.object_ids(self.world, f["truth"]))
-                    cm = render.slant_range(f["truth"]) * 100
-                    cm = np.where(np.isfinite(cm), np.clip(cm, 1, 65535), 0).astype(np.uint16)
-                    cv2.imwrite(str(out / "truth" / f"{n}_depth" / fn), cm)
+                    dm = render.slant_range(f["truth"]) * 10  # decimetres: targets are 500 m to 1 km away
+                    dm = np.where(np.isfinite(dm), np.clip(dm, 1, 65535), 0).astype(np.uint16)
+                    cv2.imwrite(str(out / "truth" / f"{n}_depth" / fn), dm)
             if log and (i + 1) % 30 == 0:
                 log(f"  {self.scenario.name}: {i + 1}/{self.frames} frames, {(i + 1) / (time.time() - start):.1f} fps")
         for n in names:
@@ -198,10 +212,12 @@ class Observation:
 
 # ---- train on some scenarios, test on others -------------------------------------------------
 
-def train_and_evaluate(models, train, test, sensor_config=None, workers=1, **observation_kw):
+def train_and_evaluate(models, train, test, sensors="default", workers=1, **observation_kw):
     """Fit each model on the `train` ScenarioConfigs, score it on the `test` ones. Returns a list of result dicts.
 
     models: names from models.MODELS, "module:Class", or PredictionModel instances.
+    sensors: a setup name such as "stereo" (each flight gets its own file, since sensor positions are absolute),
+        a folder of <flight>.json files, {flight: SensorConfig}, or one SensorConfig used for every flight.
     workers: scenarios rendered at once, in separate processes.
     Refuses a test flight path that was also trained on, even under other physics: a model could memorise it.
     """
@@ -211,7 +227,12 @@ def train_and_evaluate(models, train, test, sensor_config=None, workers=1, **obs
     shared = sorted({c.name for c in test if c.waypoints["bird"] in flown})
     if shared:
         raise ValueError(f"test scenarios reuse a training flight path: {shared}")
-    seen = [Observation(c, sensor_config, **observation_kw) for c in [*train, *test]]
+    def pick(c):
+        if isinstance(sensors, SensorConfig):
+            return sensors
+        return sensors[c.flight] if isinstance(sensors, dict) else SensorConfig.named(sensors, c)
+
+    seen = [Observation(c, pick(c), **observation_kw) for c in [*train, *test]]
     if workers > 1:
         with ProcessPoolExecutor(workers, multiprocessing.get_context("spawn"), initializer=cv2.setNumThreads,
                                  initargs=(1,)) as ex:

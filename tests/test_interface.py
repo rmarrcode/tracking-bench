@@ -6,7 +6,7 @@ import pytest
 from src.interface import Observation, score_model, score_models, train_and_evaluate
 from src.models import PredictionModel, load_model
 from src.models.detect import find_blobs
-from src.scenarios import CONFIGS, SCENARIOS, ScenarioConfig, SensorConfig
+from src.scenarios import CONFIGS, SCENARIOS, SETUPS, ScenarioConfig, SensorConfig
 from util import observe
 
 
@@ -33,10 +33,54 @@ def test_scenario_uses_the_files_it_is_given(tmp_path):
     assert b.env.air_c == -5 and b.animals[0].radii.max() == pytest.approx(2 * a.animals[0].radii.max())
 
 
-@pytest.mark.parametrize("bad", [{}, {"a": {"type": "radar"}}, {"a_b": {"type": "visible"}}, {"a": {"type": "visible", "fovv": 3}}])
+POSE = dict(position=[0, 0, 2], angles=[0, 5, 0])
+
+
+@pytest.mark.parametrize("bad", [{}, {"a": {"type": "radar", **POSE}}, {"a_b": {"type": "visible", **POSE}},
+                                 {"a": {"type": "visible", "fovv": 3, **POSE}}, {"a": {"type": "visible"}},
+                                 {"a": {"type": "visible", "offset": [1, 0, 0], **POSE}},
+                                 {"a": {"type": "visible", "position": [0, 2], "angles": [0, 5, 0]}},
+                                 {"a": {"type": "visible", "position": [0, 0, 2], "angles": [[1, 0, 5, 0], [0, 0, 5, 0]]}}])
 def test_bad_sensor_configs_are_refused(bad):
     with pytest.raises((ValueError, KeyError)):
         SensorConfig(bad)
+
+
+def test_fixed_pose_and_keyframes_are_used_as_given():
+    s = ScenarioConfig.named("bird_flyby")
+    o = Observation(s, SensorConfig({"fixed": dict(type="thermal", samples=1, position=[3, -4, 6], angles=[20, 10, 0]),
+                                     "pan": dict(type="thermal", samples=1, position=[[0, 0, 0, 2], [1, 3, 0, 2]],
+                                                 angles=[[0, -30, 0, 0], [1, 30, 0, 0]])}), frames=31)
+    for t in (0, 1):
+        f = o.obs(t)
+        assert np.allclose(f["fixed"].position, [3, -4, 6])
+        assert np.degrees(np.arctan2(*f["fixed"].rotation[:2, 2])) == pytest.approx(20, abs=.5)  # sway of ~2 mrad
+        o_pan, R_pan = o.cameras["pan"].pose(t)      # frames carry the pose mid-readout, a few ms later
+        assert np.allclose(o_pan[0], [3 * t, 0, 2])
+        assert np.degrees(np.arctan2(*R_pan[0][:2, 2])) == pytest.approx(60 * t - 30, abs=.5)
+
+
+def test_every_flight_has_its_sensors():
+    for setup in SETUPS:
+        for n in SCENARIOS:
+            assert SensorConfig.named(setup, n).sensors
+    with pytest.raises(ValueError, match="absolute"):
+        SensorConfig.named("default", "nowhere")
+
+
+@pytest.mark.parametrize("name", SCENARIOS)
+def test_default_is_one_visible_camera_1_km_away(name):
+    s = ScenarioConfig.named(name)
+    o = Observation(s)
+    assert [c["type"] for c in o.sensors.sensors.values()] == ["visible"]
+    t = np.linspace(0, s.duration, 13)
+    cam, bird = o.cameras["visible"], s.world().animals[0].centre(t)
+    away = np.linalg.norm(bird - cam.pose(t)[0], axis=1)
+    assert away[0] == pytest.approx(1000, abs=50)
+    if name != "bird_approach":                  # which closes to 500 m
+        assert np.allclose(away, 1000, atol=50)
+    uv, _ = cam.project(bird, t)
+    assert (np.abs(uv - [cam.cx, cam.cy]) < [cam.w / 4, cam.h / 4]).all()
 
 
 def test_obs_in_any_order_matches_saved_files(flyby, tmp_path):
@@ -79,7 +123,7 @@ def test_ray_points_at_the_bird(flyby):
 
 
 def test_several_cameras_of_one_type_are_independent():
-    cams = {n: dict(type="visible", samples=1, offset=[x, 0, 0]) for n, x in (("left", -1.5), ("right", 1.5))}
+    cams = {n: dict(type="visible", samples=1, position=[x, 0, 2.5], angles=[0, 3, 0]) for n, x in (("left", -1.5), ("right", 1.5))}
     o = Observation(ScenarioConfig.named("bird_flyby"), SensorConfig(cams), frames=1)
     a, b = o.obs(0)["left"], o.obs(0)["right"]
     assert np.linalg.norm(b.position - a.position) == pytest.approx(3, abs=.01)
@@ -118,16 +162,19 @@ def test_detector_blobs_include_the_bird(flyby):
             assert np.hypot(*(centres - flyby.truth(t).targets["thermal"]["center_px"]).T).min() < 6
 
 
-@pytest.mark.parametrize("sensors,limit", [("mono", 20), ("stereo", 1.5)])
-def test_detector_finds_an_unseen_flight(sensors, limit):
-    """Whole flights, sparsely sampled for speed. Stereo measures range; a single viewpoint only infers it from size.
-    The first 30% goes unanswered: the bird takes off in front of trees, which the training flight never shows."""
-    cams = json.loads((CONFIGS / "sensors/stereo.json").read_text()) if sensors == "stereo" else \
-        {k: dict(type=k) for k in ("visible", "thermal")}
-    cams = SensorConfig({k: {**v, "samples": 1} for k, v in cams.items()})
-    seen = [Observation(ScenarioConfig.named(n), cams, fps=5.) for n in ("bird_approach", "bird_climb")]
+@pytest.mark.parametrize("sensors,cross,limit", [("mono", 1.0, 250), ("stereo", 2.5, 40)])
+def test_detector_finds_an_unseen_flight(sensors, cross, limit):
+    """Whole flights, sparsely sampled for speed. Stereo measures range; a single viewpoint only infers it from size,
+    which at about 600 m is some 30% off: training saw the bird head-on, the test flight sees it from the side.
+    Errors in metres are large because the bird is 600 m away; across the line of sight 1 m is under 2 mrad."""
+    setup = "stereo" if sensors == "stereo" else "dual"
+    seen = []
+    for n in ("bird_approach", "bird_climb"):
+        cams = SensorConfig.named(setup, n)
+        cams = SensorConfig({k: {**v, "samples": 1} for k, v in cams.sensors.items()})
+        seen.append(Observation(ScenarioConfig.named(n), cams, fps=5.))
     model = load_model("detect")()
     model.fit(seen[:1])
     r = score_model(model, seen[1])
-    assert r["answered"] > .6 and r["median_cross_m"] < .5 and r["median_m"] < limit
+    assert r["answered"] > .6 and r["median_cross_m"] < cross and r["median_m"] < limit
 
