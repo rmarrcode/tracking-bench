@@ -1,48 +1,48 @@
 {
-  "about": "Takes off, climbs from a vegetation background towards open sky while receding by 60 m.",
+  "about": "Takes off and climbs to 6 m between trees while receding by 60 m, never rising above the tree tops.",
   "duration_s": 10.0,
   "bird": [
     [
       -1,
       14,
       580,
-      1.0
+      1
     ],
     [
       1,
       7,
       584,
-      2.5
+      1.6
     ],
     [
       3,
       -2,
       591,
-      7.0
+      2.6
     ],
     [
       5,
       -9,
       600,
-      13.0
+      3.8
     ],
     [
       7,
       -14,
       611,
-      20.0
+      5
     ],
     [
       9,
       -18,
       624,
-      28.0
+      6
     ],
     [
       11,
       -21,
       638,
-      36.0
+      6.5
     ]
   ],
   "focus": [
@@ -58,8 +58,80 @@
       -22,
       22,
       540,
-      606
+      645
     ],
-    "trees": 30
+    "trees": 30,
+    "extra": [
+      [
+        "tree",
+        -22.9,
+        620.3
+      ],
+      [
+        "tree",
+        9.9,
+        589.2
+      ],
+      [
+        "tree",
+        -7.3,
+        613.1
+      ],
+      [
+        "tree",
+        -10.4,
+        619.2
+      ],
+      [
+        "tree",
+        -1.4,
+        600.6
+      ],
+      [
+        "tree",
+        -4.9,
+        606.4
+      ],
+      [
+        "tree",
+        -25.5,
+        624.5
+      ],
+      [
+        "tree",
+        -12.7,
+        629.0
+      ],
+      [
+        "tree",
+        3.9,
+        592.6
+      ],
+      [
+        "tree",
+        -11.5,
+        624.4
+      ],
+      [
+        "tree",
+        0.7,
+        596.4
+      ],
+      [
+        "tree",
+        -14.6,
+        633.4
+      ],
+      [
+        "tree",
+        -23.0,
+        615.2
+      ],
+      [
+        "tree",
+        14.8,
+        588.3
+      ]
+    ]
   }
 }

@@ -45,16 +45,19 @@ and `--raw` (16-bit counts). `thermal.*` settings and the thermal artifacts need
 
 | Flight (`src/configs/waypoints/`) | What it stresses |
 |---|---|
-| `bird_flyby` | crossing: pan, vibration, moving platform, passing behind a tree |
-| `bird_climb` | take-off in front of trees, receding by 60 m (10 s); ends in open sky with `dual` and `stereo`, but against the hills from 1 km |
-| `bird_approach` | 1 km to 500 m head-on, so apparent size doubles (20 s) |
-| `bird_circle` | banked, climbing circles: seen from every side (12 s) |
-| `bird_dive` | steep dive from 60 m to 7 m, then levels out: fast tilt, sky to trees (8 s) |
-| `bird_landing` | slows and settles on the ground: no motion to go by at the end (10 s) |
-| `bird_recede` | straight away from the camera, tail-on (8 s) |
-| `bird_treeline` | low crossing behind three trees, two of them close together: repeated loss (8 s) |
-| `bird_uturn` | crosses, turns and crosses back: the pan reverses (10 s) |
-| `bird_zigzag` | weaves side to side every 3 s: direction and bank keep reversing (12 s) |
+| `bird_flyby` | crossing below the tree tops: pan, vibration, moving platform, passing behind trees |
+| `bird_climb` | take-off, climbing to 6 m between trees while receding by 60 m (10 s) |
+| `bird_approach` | 1 km to 500 m head-on between trees, so apparent size doubles (20 s) |
+| `bird_circle` | banked circles between trees, rising from 3 m to 6 m: seen from every side (12 s) |
+| `bird_dive` | drop from tree-top height (8 m) to 2.5 m, then levels out between trees (8 s) |
+| `bird_landing` | glides down between trees and settles on the ground: no motion to go by at the end (10 s) |
+| `bird_recede` | straight away from the camera between trees, tail-on (8 s) |
+| `bird_treeline` | low crossing behind a row of trees, two of them close together: repeated loss (8 s) |
+| `bird_uturn` | crosses between trees, turns and crosses back: the pan reverses (10 s) |
+| `bird_zigzag` | weaves between trees every 3 s: direction and bank keep reversing (12 s) |
+
+Every flight stays among the trees, 1 m to 8.5 m above the ground. After changing a flight, run `python tools/aim.py`
+to point the cameras at it again.
 
 | Sensors (`--sensors`) | |
 |---|---|

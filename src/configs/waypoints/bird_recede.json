@@ -1,42 +1,42 @@
 {
-  "about": "Flies straight away from the camera for 95 m, the smallest view of the bird (tail-on).",
+  "about": "Flies straight away from the camera for 95 m between trees, the smallest view of the bird (tail-on).",
   "duration_s": 8.0,
   "bird": [
     [
       -1,
       -7,
       682,
-      6
+      3
     ],
     [
       1,
       -4,
       706,
-      7
+      3.4
     ],
     [
       3,
       0,
       730,
-      8.5
+      3.8
     ],
     [
       5,
       3,
       754,
-      10
+      4.2
     ],
     [
       7,
       5,
       778,
-      12
+      4.6
     ],
     [
       9,
       6,
       802,
-      14
+      5
     ]
   ],
   "focus": [
@@ -54,6 +54,78 @@
       750,
       812
     ],
-    "trees": 30
+    "trees": 30,
+    "extra": [
+      [
+        "tree",
+        -0.6,
+        776.0
+      ],
+      [
+        "tree",
+        11.9,
+        765.0
+      ],
+      [
+        "tree",
+        -9.9,
+        701.0
+      ],
+      [
+        "tree",
+        10.5,
+        770.0
+      ],
+      [
+        "tree",
+        0.6,
+        783.4
+      ],
+      [
+        "tree",
+        -4.6,
+        749.3
+      ],
+      [
+        "tree",
+        9.7,
+        753.7
+      ],
+      [
+        "tree",
+        -9.5,
+        711.5
+      ],
+      [
+        "tree",
+        -4.6,
+        739.0
+      ],
+      [
+        "tree",
+        -6.8,
+        718.4
+      ],
+      [
+        "tree",
+        -3.1,
+        759.3
+      ],
+      [
+        "tree",
+        -0.6,
+        768.8
+      ],
+      [
+        "tree",
+        -9.1,
+        705.6
+      ],
+      [
+        "tree",
+        -0.8,
+        764.0
+      ]
+    ]
   }
 }

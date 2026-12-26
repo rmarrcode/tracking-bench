@@ -1,60 +1,60 @@
 {
-  "about": "Crosses to the right, banks through a U-turn and crosses back, so the pan stops and reverses.",
+  "about": "Crosses to the right between trees, banks through a U-turn and crosses back, so the pan stops and reverses.",
   "duration_s": 10.0,
   "bird": [
     [
       -1,
       -38,
       732,
-      8
+      4
     ],
     [
       1,
       -16,
       731,
-      8
+      4
     ],
     [
       3,
       6,
       732,
-      8.5
+      4.3
     ],
     [
       4,
       16,
       735,
-      9
+      4.6
     ],
     [
       5,
       21,
       742,
-      9.5
+      4.8
     ],
     [
       6,
       17,
       749,
-      10
+      5
     ],
     [
       7,
       7,
       753,
-      10
+      5
     ],
     [
       9,
       -15,
       754,
-      9.5
+      4.7
     ],
     [
       11,
       -37,
       754,
-      9
+      4.5
     ]
   ],
   "focus": [
@@ -72,6 +72,78 @@
       690,
       762
     ],
-    "trees": 34
+    "trees": 34,
+    "extra": [
+      [
+        "tree",
+        25.3,
+        738.6
+      ],
+      [
+        "tree",
+        -26.5,
+        737.4
+      ],
+      [
+        "tree",
+        8.6,
+        760.3
+      ],
+      [
+        "tree",
+        23.6,
+        733.3
+      ],
+      [
+        "tree",
+        13.0,
+        758.4
+      ],
+      [
+        "tree",
+        25.4,
+        748.6
+      ],
+      [
+        "tree",
+        -24.5,
+        760.7
+      ],
+      [
+        "tree",
+        -21.3,
+        724.5
+      ],
+      [
+        "tree",
+        -21.1,
+        736.6
+      ],
+      [
+        "tree",
+        13.5,
+        741.8
+      ],
+      [
+        "tree",
+        26.6,
+        743.5
+      ],
+      [
+        "tree",
+        3.8,
+        758.5
+      ],
+      [
+        "tree",
+        -6.0,
+        760.1
+      ],
+      [
+        "tree",
+        -23.4,
+        749.3
+      ]
+    ]
   }
 }

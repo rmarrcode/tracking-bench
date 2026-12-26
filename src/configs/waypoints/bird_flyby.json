@@ -1,36 +1,36 @@
 {
-  "about": "Fast crossing pan from a moving platform; the bird passes behind a tree.",
+  "about": "Fast crossing pan from a moving platform, below the tree tops; the bird passes behind trees.",
   "duration_s": 6.0,
   "bird": [
     [
       -1,
       -44,
       746,
-      9
+      5
     ],
     [
       1,
       -22,
       742,
-      7
+      4.5
     ],
     [
       3,
       0,
       740,
-      5.5
+      4
     ],
     [
       5,
       21,
       743,
-      7.5
+      4.5
     ],
     [
       7,
       40,
       750,
-      10
+      5
     ]
   ],
   "focus": [
@@ -54,6 +54,71 @@
         "tree",
         5,
         734
+      ],
+      [
+        "tree",
+        -20.8,
+        746.9
+      ],
+      [
+        "tree",
+        -1.7,
+        745.3
+      ],
+      [
+        "tree",
+        -33.1,
+        749.8
+      ],
+      [
+        "tree",
+        18.6,
+        748.2
+      ],
+      [
+        "tree",
+        8.6,
+        748.2
+      ],
+      [
+        "tree",
+        -27.4,
+        737.9
+      ],
+      [
+        "tree",
+        32.1,
+        752.9
+      ],
+      [
+        "tree",
+        -28.4,
+        750.3
+      ],
+      [
+        "tree",
+        13.2,
+        746.4
+      ],
+      [
+        "tree",
+        -9.9,
+        745.9
+      ],
+      [
+        "tree",
+        25.3,
+        749.6
+      ],
+      [
+        "tree",
+        -16.0,
+        746.6
+      ],
+      [
+        "tree",
+        3.3,
+        747.1
       ]
     ]
   }
