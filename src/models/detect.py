@@ -1,7 +1,7 @@
 """Finds the bird by itself in every image and tracks it in 3D. Uses no truth outside fit()."""
 import cv2
 import numpy as np
-from .base import PredictionModel
+from .base import Prediction, PredictionModel
 
 SETTINGS = dict(  # window: background median, px; level: least contrast, grey levels, or `sigmas` x the noise if
     # higher; close: gap bridged, px
@@ -140,7 +140,15 @@ class Detect(PredictionModel):
                 self._update(found)
         if self.bearing is None:
             return None
-        return self.eye + np.exp(self.log_range.x) * self.bearing.x / np.linalg.norm(self.bearing.x)
+        return self._locate()
+
+    def _locate(self):
+        """Both filters combined, to first order: a long thin ellipsoid, unsure along the line of sight."""
+        R, length = np.exp(self.log_range.x), np.linalg.norm(self.bearing.x)
+        u = self.bearing.x / length
+        along = np.outer(u, u)
+        across = (np.eye(3) - along) / length ** 2
+        return Prediction(self.eye + R * u, R ** 2 * (self.log_range.P[0, 0] * along + self.bearing.P[0, 0] * across))
 
     def _blobs(self, f):
         """Per blob: world direction, log range implied by its size, log-odds of being the bird."""
@@ -158,7 +166,7 @@ class Detect(PredictionModel):
             self.seen = self.t
 
     def _update(self, found):
-        where = self.eye + np.exp(self.log_range.x) * self.bearing.x / np.linalg.norm(self.bearing.x)
+        where = self._locate().position
         hits = []
         for f, rays, log_r, odds in found:
             if not len(rays):

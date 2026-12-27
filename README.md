@@ -105,11 +105,14 @@ A `Frame` has the image, timestamp, lens calibration and the exact camera pose, 
 `o.truth(t)` is for `fit` and scoring only.
 
 Models live in `src/models/` and inherit `PredictionModel`: `fit(observations)`, `reset()` before each flight, and
-`predict(obs)`, which returns `[x, y, z]` in world metres or `None`.
+`predict(obs)`, which returns `Prediction(position, covariance)` or `None`. `position` is `[x, y, z]` in world metres;
+`covariance` is the 3x3 matrix of its expected error in the same axes, in square metres (large = unsure). Scoring uses
+only the position so far.
 
-- `mean`: the average training position. The floor to beat.
+- `mean`: the average training position, with the spread of those positions as covariance. The floor to beat.
 - `detect`: finds the bird unaided with a trained blob classifier, then tracks bearing and range. Range comes from
-  apparent size, or from triangulation when cameras are far enough apart.
+  apparent size, or from triangulation when cameras are far enough apart. Its covariance comes from the two filters and is
+  usually much longer along the line of sight than across it.
 
 Every sensor default is in `src/scenarios.py`.
 
@@ -193,4 +196,30 @@ o = Observation(scenario, sensors, conditions={"full_occlusion": {"seconds": 2},
 - A condition switches on the artifacts it works through, so `--artifacts none --conditions noise` isolates one.
 - `predict --conditions ...` applies them to both the training and the test flights.
 - Runs are saved as `runs/<flight>_<condition>`, or `runs/<flight>_combined` for several.
+
+### Training under occlusion
+
+```sh
+python -m src.occulusion_benchmark --model model0          # WANDB_MODE=offline to log locally only
+python -m src.occulusion_benchmark --sets 2 --frames 60 --epochs 3     # a quick try, in an empty occlusion_exp/
+```
+
+Renders `--sets` random sets (each condition and artifact on with a 25% chance) into `occlusion_exp/train/` and, for the
+held-out `bird_flyby`, `occlusion_exp/test/`, then trains on them. Each epoch is logged to wandb and saved in
+`occlusion_exp/model_artifacts/<model>/checkpoint.pt`; running again continues from there. 100 sets of whole flights
+need about 40 GB.
+
+Training runs on an NVIDIA or Apple GPU if there is one, else on the CPU; `--device cpu` (or `cuda:1`, `mps`) overrides
+that. Rendering, and the Kalman filter of `model0`, always run on the CPU.
+
+`model0` detects and tracks, trained together. A small CNN gives, per frame, where the bird is, its box, how far it is
+and how sure it is; a Kalman filter in world coordinates turns that into a track and coasts through hidden and lost
+frames. The loss is the criterion on the filtered track, which also reaches the CNN through the filter, plus
+`detection_loss` (where the bird is, or that it cannot be seen), `box_loss` (its size) and `distance_loss` (how far it
+is, judged from one frame). Each is logged separately.
+
+A model is a class `Model0` in `src/models/model0/model0.py` that takes the device to run on, with its network in `net`.
+Its `predict(batch)` takes a `DataLoader` batch and returns a `PredictionBatch`; `PredictionModel` provides `train` and
+`eval`. The criterion is `nll` (Gaussian likelihood, trains position and covariance) or `mse` (position only). Override
+`extra_losses` to add losses of your own to the criterion, as `model0` does for detection.
 

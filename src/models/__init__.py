@@ -1,5 +1,5 @@
 import importlib
-from .base import PredictionModel
+from .base import Prediction, PredictionModel
 from .detect import Detect
 from .mean import MeanPosition
 

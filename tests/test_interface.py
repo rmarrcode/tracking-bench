@@ -4,8 +4,8 @@ import cv2
 import numpy as np
 import pytest
 from src.interface import Observation, score_model, score_models, train_and_evaluate
-from src.models import PredictionModel, load_model
-from src.models.detect import find_blobs
+from src.models import Prediction, PredictionModel, load_model
+from src.models.detect import Smooth, find_blobs
 from src.scenarios import CONFIGS, SCENARIOS, SETUPS, ScenarioConfig, SensorConfig
 from util import observe
 
@@ -145,13 +145,48 @@ def test_custom_model_is_fitted_then_scored(flyby):
         def predict(self, obs):
             assert not self.train and set(obs) == {"visible", "thermal"}
             self.i = getattr(self, "i", -1) + 1
-            return None if self.i == 0 else flyby.truth(self.i / 30).position + [0, 0, .5]
+            return None if self.i == 0 else Prediction(flyby.truth(self.i / 30).position + [0, 0, .5], np.eye(3))
 
     row, = score_models([Oracle()], [flyby], [flyby])
     assert row["answered"] == pytest.approx(7 / 8) and row["median_m"] == pytest.approx(.5)
     assert row["median_cross_m"] > row["median_range_m"]
     with pytest.raises(TypeError):
         PredictionModel()
+
+
+@pytest.mark.parametrize("position,covariance", [
+    ([0, 0], np.eye(3)), ([0, 0, np.nan], np.eye(3)), ([0, 0, 0], np.ones(3)), ([0, 0, 0], np.full((3, 3), np.inf)),
+    ([0, 0, 0], np.diag([1, 1, -1])), ([0, 0, 0], [[1, .5, 0], [0, 1, 0], [0, 0, 1]])])
+def test_invalid_predictions_are_refused(position, covariance):
+    with pytest.raises(ValueError):
+        Prediction(position, covariance)
+
+
+def test_a_bare_position_is_refused(flyby):
+    class Bare(PredictionModel):
+        def predict(self, obs):
+            return [0, 0, 0]
+
+    with pytest.raises(TypeError, match="Prediction"):
+        score_model(Bare(), flyby)
+
+
+def test_mean_covariance_is_the_training_spread(flyby):
+    model = load_model("mean")()
+    model.fit([flyby])
+    p = model.predict({})
+    miss = np.array([flyby.truth(t).position for t in flyby.times()]) - p.position
+    assert np.allclose(p.covariance, miss.T @ miss / len(miss))
+
+
+def test_detector_covariance_matches_its_filters():
+    model = load_model("detect")()
+    model.eye = np.array([1., 2, 3])
+    model.bearing, model.log_range = Smooth(np.array([0, 1.1, 0]), .002, .3, .3), Smooth(np.log(500), .2, .2, .1)
+    p = model._locate()
+    assert np.allclose(p.position, [1, 502, 3])
+    side = (500 * .002 / 1.1) ** 2
+    assert np.allclose(p.covariance, np.diag([side, 100 ** 2, side]))
 
 
 def test_detector_blobs_include_the_bird(flyby):

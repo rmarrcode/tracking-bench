@@ -2,7 +2,7 @@
 
 ScenarioConfig, SensorConfig   src/scenarios.py
 Observation                    here; every saved file, viewer page and image is made through it
-PredictionModel                src/models/
+PredictionModel, Prediction    src/models/
 train_and_evaluate             here
 """
 import dataclasses
@@ -18,7 +18,7 @@ import numpy as np
 from . import conditions as harder
 from . import render
 from .export import export_images
-from .models import load_model
+from .models import Prediction, load_model
 from .scenarios import ScenarioConfig, SensorConfig
 from .sensors import ARTIFACTS, SENSORS
 from .truth import target_truth
@@ -209,74 +209,3 @@ class Observation:
     write_viewer = staticmethod(write_viewer)
     export_images = staticmethod(export_images)
 
-
-# ---- train on some scenarios, test on others -------------------------------------------------
-
-def train_and_evaluate(models, train, test, sensors="default", workers=1, **observation_kw):
-    """Fit each model on the `train` ScenarioConfigs, score it on the `test` ones. Returns a list of result dicts.
-
-    models: names from models.MODELS, "module:Class", or PredictionModel instances.
-    sensors: a setup name such as "stereo" (each flight gets its own file, since sensor positions are absolute),
-        a folder of <flight>.json files, {flight: SensorConfig}, or one SensorConfig used for every flight.
-    workers: scenarios rendered at once, in separate processes.
-    Refuses a test flight path that was also trained on, even under other physics: a model could memorise it.
-    """
-    if not train or not test:
-        raise ValueError("need at least one training and one test scenario")
-    flown = [c.waypoints["bird"] for c in train]
-    shared = sorted({c.name for c in test if c.waypoints["bird"] in flown})
-    if shared:
-        raise ValueError(f"test scenarios reuse a training flight path: {shared}")
-    def pick(c):
-        if isinstance(sensors, SensorConfig):
-            return sensors
-        return sensors[c.flight] if isinstance(sensors, dict) else SensorConfig.named(sensors, c)
-
-    seen = [Observation(c, pick(c), **observation_kw) for c in [*train, *test]]
-    if workers > 1:
-        with ProcessPoolExecutor(workers, multiprocessing.get_context("spawn"), initializer=cv2.setNumThreads,
-                                 initargs=(1,)) as ex:
-            seen = list(ex.map(_rendered, seen))
-    return score_models(models, seen[:len(train)], seen[len(train):])
-
-
-def _rendered(observation):
-    observation.obs(observation.times()[-1])
-    return observation
-
-
-def score_models(models, train, test):
-    """As train_and_evaluate, on Observations that already exist (so their frames are rendered only once)."""
-    rows = []
-    for spec in models:
-        model = load_model(spec)() if isinstance(spec, str) else spec
-        model.train = True
-        model.fit(train)
-        model.train = False
-        rows += [dict(model=spec if isinstance(spec, str) else type(spec).__name__, scenario=o.scenario.name,
-                      train=[q.scenario.name for q in train], **score_model(model, o)) for o in test]
-    return rows
-
-
-def score_model(model, observation):
-    """Median 3D error over all frames, split into error along the line of sight and across it."""
-    model.reset()
-    errs, along, across = [], [], []
-    for t in observation.times():
-        guess = model.predict(observation.obs(t))
-        if guess is None:
-            continue
-        truth = observation.truth(t)
-        guess = np.asarray(guess, float)
-        if guess.shape != (3,) or not np.isfinite(guess).all():
-            raise ValueError(f"predict must return three finite numbers or None, got {guess!r}")
-        eye = next(iter(observation.cameras.values())).pose(t)[0][0]
-        los = truth.position - eye
-        miss, los = guess - truth.position, los / np.linalg.norm(los)
-        errs.append(float(np.linalg.norm(miss)))
-        along.append(abs(float(miss @ los)))
-        across.append(float(np.linalg.norm(miss - (miss @ los) * los)))
-    mid = lambda q: float(np.median(q)) if q else None
-    return dict(frames=observation.frames, answered=len(errs) / observation.frames, median_m=mid(errs),
-                p90_m=float(np.percentile(errs, 90)) if errs else None, median_range_m=mid(along),
-                median_cross_m=mid(across))
