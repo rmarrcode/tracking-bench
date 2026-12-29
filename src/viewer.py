@@ -30,7 +30,8 @@ def write_viewer(run):
     for p in sorted((run / "results").glob("*.json")):
         r = json.load(open(p))
         data["results"].setdefault(r["summary"]["sensor"], []).append(
-            dict(name=p.stem, target=r["summary"]["target"], frames={f["frame"]: f for f in r["frames"]}))
+            dict(name=p.stem, epoch=r["summary"].get("epoch"), target=r["summary"]["target"],
+                 frames={f["frame"]: f for f in r["frames"]}))
     (run / "viewer.html").write_text(PAGE.replace("/*DATA*/null", json.dumps(data).replace("</", "<\\/")))
     return run / "viewer.html"
 
@@ -48,8 +49,8 @@ button{font:inherit;padding:4px 14px}label{white-space:nowrap}.a{color:#6fdc8c}.
 #tl{height:70px;margin-top:4px}</style>
 <h1 id="h"></h1><p id="p"></p><div id="bar"><button id="play">Play</button><input id="s" type="range" min="0" value="0" aria-label="Frame">
 <span id="n"></span><label><input type="checkbox" id="gt" checked> <span class="a">Truth</span></label>
-<label><input type="checkbox" id="es" checked> <span class="b">Tracker</span></label><select id="tr" aria-label="Tracker result"></select></div>
-<div id="g"></div><p style="margin:14px 0 0">Visible fraction of each target (green), tracker IoU (orange), first sensor</p><canvas id="tl" width="1200" height="70"></canvas>
+<label><input type="checkbox" id="es" checked> <span class="b">Tracker or detections</span></label><select id="tr" aria-label="Tracker result"></select></div>
+<div id="g"></div><p style="margin:14px 0 0">Visible fraction of each target (green), tracker or detection IoU (orange), first sensor</p><canvas id="tl" width="1200" height="70"></canvas>
 <script>
 const D=/*DATA*/null,C=D.cfg,$=i=>document.getElementById(i),pad=i=>String(i).padStart(6,'0');let f=0,timer=null;
 $('h').textContent=C.scenario+', seed '+C.seed;$('p').textContent='Artifacts: '+(C.artifacts.join(', ')||'none')+(D.conditions.length?'. Conditions: '+D.conditions.join(', '):'');$('s').max=C.frames-1;
@@ -68,8 +69,9 @@ if(!m){x.fillStyle='#000a';x.fillRect(0,0,v.c.width,v.c.height);v.i.textContent=
 const z=Math.max(1,Math.round(960/m.width));v.c.width=m.width*z;v.c.height=m.height*z;v.c.parentNode.style.setProperty('--ar',m.width/m.height);x.imageSmoothingEnabled=false;x.drawImage(m,0,0,v.c.width,v.c.height);
 const box=(b,c,d)=>{if(!b)return;x.strokeStyle=c;x.lineWidth=2;x.setLineDash(d||[]);x.strokeRect(b[0]*z,b[1]*z,(b[2]-b[0])*z,(b[3]-b[1])*z)};
 if($('gt').checked)T.t.forEach(t=>{box(t.a,'#6fdc8c',[6,5]);box(t.b,'#6fdc8c')});
-const r=res(v.s),e=r&&r.frames[at];if(v.k=='image'&&$('es').checked&&e)box(e.box,'#ffb454');
-v.i.textContent=v.k=='depth'?T.t.map(t=>t.n+' '+t.r+' m').join(', '):M.exposure_s!==undefined?(M.exposure_s*1e3).toFixed(2)+' ms, gain '+M.gain.toFixed(1)+'x':M.nuc?'shutter calibration, frozen':'live'}));tl()}
+const r=res(v.s),e=r&&r.frames[at],est=v.k=='image'&&$('es').checked&&e;if(est)box(e.box,'#ffb454');
+v.i.textContent=v.k=='depth'?T.t.map(t=>t.n+' '+t.r+' m').join(', '):M.exposure_s!==undefined?(M.exposure_s*1e3).toFixed(2)+' ms, gain '+M.gain.toFixed(1)+'x':M.nuc?'shutter calibration, frozen':'live';
+if(est)v.i.textContent+=(r.epoch!=null?', epoch '+r.epoch:'')+(e.box?', confidence ':', no detection, confidence ')+e.score.toFixed(2)}));tl()}
 function tl(){const c=$('tl'),x=c.getContext('2d'),W=c.width,H=c.height,s=C.sensors[0],n=C.frames;x.clearRect(0,0,W,H);
 const line=(g,col)=>{x.strokeStyle=col;x.lineWidth=2;x.beginPath();let on=false;for(let i=0;i<n;i++){const y=g(i);if(y==null){on=false;continue}const X=i/Math.max(1,n-1)*W,Y=H-4-y*(H-8);on?x.lineTo(X,Y):x.moveTo(X,Y);on=true}x.stroke()};
 D.truth[s][0].t.forEach((_,k)=>line(i=>D.truth[s][i].t[k].v,'#6fdc8c'));const r=res(s);if(r)line(i=>r.frames[i]?r.frames[i].iou:null,'#ffb454');

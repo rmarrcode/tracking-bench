@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 from src import render
 from src.render import Camera
-from src.scenarios import SCENARIOS
+from src.scenarios import SCENARIOS, SETUPS, ScenarioConfig, SensorConfig
 from src.world import Path
 from util import build
 
@@ -75,3 +75,17 @@ def test_visibility_fraction_never_exceeds_one_and_occlusion_happens():
         assert not (vis & ~full).any()
         seen.append(vis.sum() / full.sum())
     assert min(seen) < .1 and max(seen) > .9
+
+
+@pytest.mark.parametrize("setup", SETUPS)
+@pytest.mark.parametrize("name", SCENARIOS)
+def test_cameras_stay_fixed_and_hold_the_whole_flight(name, setup):
+    s, cams = ScenarioConfig.named(name), SensorConfig.named(setup, name)
+    t = np.linspace(0, s.duration, 300)
+    bird = s.world().animals[0].centre(t)
+    for n in cams.sensors:
+        c = cams.camera(n, s)
+        assert max(np.ptp(q.pos(t), axis=0).max() for q in (c.position, c.angles)) < 1e-9
+        uv, ahead = c.project(bird, t)
+        room = np.minimum(uv, [c.w - 1, c.h - 1] - uv).min(1)
+        assert (room > .75 * c.f / ahead).all()         # half a wingspan, so the wings are in view as well

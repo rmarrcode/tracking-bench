@@ -7,7 +7,7 @@ from pathlib import Path
 import cv2
 from .conditions import CONDITIONS, resolve
 from .evaluate import evaluate, load_truth, table
-from .interface import Observation, train_and_evaluate
+from .interface import Observation
 from .models import MODELS
 from .scenarios import PHYSICS, SCENARIOS, SETUPS, ScenarioConfig, SensorConfig
 from .sensors import ARTIFACTS
@@ -131,6 +131,11 @@ def main():
     p.add_argument("--no-aux", action="store_true", help="skip depth and mask images")
     p = sub.add_parser("eval", parents=[tracked], help="score trackers on an existing run")
     p.add_argument("run")
+    p = sub.add_parser("detections", help="run a trained model on existing runs and show its boxes in their viewers")
+    p.add_argument("runs", nargs="+")
+    p.add_argument("--model", default="model0", help="a folder in src/models")
+    p.add_argument("--checkpoint", help="default: the newest .pt in occlusion_exp/model_artifacts/<model>/")
+    p.add_argument("--device", help="cuda, mps or cpu (default: a GPU if there is one)")
     p = sub.add_parser("images", help="write annotated images for an existing run")
     p.add_argument("run")
     p = sub.add_parser("bench", parents=[common, tracked], help="every scenario, clean and degraded")
@@ -151,6 +156,13 @@ def main():
     if a.cmd == "images":
         print("images:", Observation.export_images(a.run))
         return
+    if a.cmd == "detections":
+        from .detections import add_detections
+        table(add_detections(a.runs, a.model, a.checkpoint, a.device))
+        print()
+        for run in a.runs:
+            print("viewer:", Observation.write_viewer(run))
+        return
     if a.cmd == "eval":
         table([(Path(a.run).name, r) for r in score(a.run, a.tracker or ["ncc"])])
         print("\nviewer:", Observation.write_viewer(a.run))
@@ -159,6 +171,7 @@ def main():
     on = parse_conditions("all" if a.cmd == "stress" else getattr(a, "conditions", None), settings)
     conf = lambda scenario, physics=a.physics: (scenario, physics, a.seed, a.sensors, settings)
     if a.cmd == "predict":
+        from .interface import train_and_evaluate      # here, so that the other commands work without it
         train = a.train or [s for s in SCENARIOS if s not in a.test]
         if not train or set(train) & set(a.test):
             raise SystemExit("--train and --test must be different scenarios, with at least one of each")

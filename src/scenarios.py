@@ -14,12 +14,13 @@ SCENARIOS = tuple(sorted(p.stem for p in (CONFIGS / "waypoints").glob("*.json"))
 PHYSICS = tuple(sorted(p.stem for p in (CONFIGS / "physics").glob("*.json")))
 SETUPS = tuple(sorted(p.name for p in (CONFIGS / "sensors").iterdir() if p.is_dir()))
 
-# Mounting shared by both camera types: a stabilised long-range pan-tilt head. sway_mrad and tones
+# Mounting shared by both camera types: a long-range camera on a fixed mast. sway_mrad and tones
 # [[Hz, mrad], ...] are the residual platform vibration.
 MOUNT = dict(sway_mrad=.15, tones=[[17, .05], [31, .03]])
 
-# Telephoto lenses for birds 500 m to 1 km away. A 1.5 m bird covers about 4 thermal pixels head-on at 1 km and
-# about 100 visible pixels at 500 to 600 m (area of its mask, which swings about 2x through a wing beat).
+# Telephoto lenses for birds 500 m to 1 km away. The cameras are fixed, so the view has to hold a whole
+# flight. At 740 m a 1.5 m bird typically covers about 20 thermal and 65 visible pixels (area of its mask, which swings
+# about 2x through a wing beat).
 VISIBLE = dict(
     **MOUNT,
     fov=1.7, width=480, height=360, pitch_um=6.0, fnum=5.6, k1=-.03, samples=4, readout_ms=16.0,
@@ -32,7 +33,7 @@ VISIBLE = dict(
 
 THERMAL = dict(
     **MOUNT,
-    fov=1.0, width=160, height=120, pitch_um=12.0, fnum=1.1, k1=-.04, samples=4, readout_ms=12.0,
+    fov=1.7, width=272, height=204, pitch_um=12.0, fnum=1.1, k1=-.04, samples=4, readout_ms=12.0,
     netd_k=.05, k_per_count=.02, time_constant_ms=10.0, defocus_px=.35,
     fpn_k=.05, fpn_drift_k_per_s=.006, gain_nonuniformity=.004, dead_ppm=400, dead_offset_k=12.0,
     shading_residual=.1, narcissus_k=.12, housing_c=30.0, housing_drift_k=2.0,
@@ -190,7 +191,7 @@ class SensorConfig:
 
     @classmethod
     def default(cls, flight, overrides=None):
-        """One visible camera about 1 km from the bird, on a moving, panning platform, as set up for that flight."""
+        """One visible camera about 1 km from the bird, fixed, with the whole flight in view."""
         return cls.named("default", flight, overrides)
 
     @classmethod

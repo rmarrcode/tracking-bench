@@ -34,6 +34,16 @@ def evaluate(run, sensor, tracker="ncc", target=0, save=True):
     if seed is None:
         return dict(sensor=sensor, tracker=tracker, target=target, error="target never clearly visible")
     est = run_tracker(load_tracker(tracker)(), run, sensor, *seed)
+    summary, rows = score_boxes(truth, est, target)
+    res = dict(sensor=sensor, tracker=tracker, target=target, start_frame=seed[0], **summary)
+    if save:
+        save_results(run, res, rows)
+    return res
+
+
+def score_boxes(truth, est, target=0):
+    """est: {frame: (box or None, score)} -> (summary, one row per frame in est)."""
+    seed = first_clear(truth, target)
     ious, errs, hidden, false_alarm, rows = [], [], 0, 0, []
     for f in truth:
         if f["frame"] not in est:
@@ -52,23 +62,26 @@ def evaluate(run, sensor, tracker="ncc", target=0, save=True):
                 errs.append(row["err"])
         rows.append(row)
     ious = np.array(ious)
-    diag = float(np.hypot(seed[1][2] - seed[1][0], seed[1][3] - seed[1][1]))
+    diag = float(np.hypot(seed[1][2] - seed[1][0], seed[1][3] - seed[1][1])) if seed else None
     ok = np.flatnonzero(ious >= .3)
     res = dict(
-        sensor=sensor, tracker=tracker, target=target, start_frame=seed[0], frames_scored=len(ious),
+        frames_scored=len(ious),
         auc=float(np.mean([(ious > q).mean() for q in np.linspace(0, 1, 21)])) if len(ious) else None,
         success_50=float((ious >= .5).mean()) if len(ious) else None,
         reported=len(errs) / len(ious) if len(ious) else None,
         median_err_px=float(np.median(errs)) if errs else None,
-        median_err_rel=float(np.median(errs)) / diag if errs else None,
+        median_err_rel=float(np.median(errs)) / diag if errs and diag else None,
         tracked_until=float((ok[-1] + 1) / len(ious)) if len(ok) else 0.0,
         hidden_frames=hidden, hidden_false_reports=false_alarm)
-    if save:
-        d = Path(run) / "results"
-        d.mkdir(exist_ok=True)
-        name = f"{sensor}_{tracker.replace(':', '.')}_{target}.json"
-        json.dump(dict(summary=res, frames=rows), open(d / name, "w"))
-    return res
+    return res, rows
+
+
+def save_results(run, summary, rows):
+    """Saves boxes where the viewer finds them."""
+    d = Path(run) / "results"
+    d.mkdir(exist_ok=True)
+    name = f"{summary['sensor']}_{summary['tracker'].replace(':', '.')}_{summary['target']}.json"
+    (d / name).write_text(json.dumps(dict(summary=summary, frames=rows)))
 
 
 def table(rows, label="run"):

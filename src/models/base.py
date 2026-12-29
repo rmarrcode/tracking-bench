@@ -1,5 +1,6 @@
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from time import perf_counter
 import numpy as np
 
 
@@ -38,12 +39,14 @@ class PredictionBatch:
 class PredictionModel(ABC):
     """Predicts the bird's 3D world position from observations. Strategies inherit from this.
 
-    Models trained by gradient descent (src/occulusion_benchmark.py) take a DataLoader batch in predict() instead of
+    Models trained by gradient descent (src/experiment.py) take a DataLoader batch in predict() instead of
     one observation, and return a PredictionBatch. They get train() and eval() from here.
     """
+    default_criterion = "nll"   # name in CRITERIA of src/experiment.py, used unless --criterion is given
 
     def train(self, batch, criterion, opt):
-        """One optimiser step on a batch. criterion: (true position, PredictionBatch) -> loss tensor."""
+        """One optimiser step on a batch. criterion: (true position, PredictionBatch) -> loss tensor, or
+        None to train on the extra losses only."""
         import torch    # here, so that the models without gradients do not need it
         predicted = self.predict(batch)
         loss, parts = self.loss(batch, predicted, criterion)
@@ -54,17 +57,31 @@ class PredictionModel(ABC):
         return dict(loss=loss.item(), **parts, error_m=self.error(batch, predicted).mean().item())
 
     def eval(self, batch, criterion):
-        """Loss and its parts, and the distance from each predicted position to the bird as a (B, T) array in metres."""
+        """Loss and its parts, the seconds that predict() took, and the distance from each predicted position to the
+        bird as a (B, T) array in metres."""
         import torch
         with torch.no_grad():
+            self.wait()
+            start = perf_counter()
             predicted = self.predict(batch)
+            self.wait()
+            seconds = perf_counter() - start
             loss, parts = self.loss(batch, predicted, criterion)
-            return dict(loss=loss.item(), **parts, error_m=self.error(batch, predicted).cpu().numpy())
+            return dict(loss=loss.item(), **parts, seconds=seconds, error_m=self.error(batch, predicted).cpu().numpy())
+
+    def wait(self):
+        """Until the GPU has finished: it works in the background, so a clock read earlier would show too little."""
+        import torch
+        kind = torch.device(self.device).type
+        if kind != "cpu":
+            getattr(torch, kind).synchronize()
 
     def loss(self, batch, predicted, criterion):
         """The criterion plus the model's extra losses, and each part of that sum as a number."""
-        parts = dict(track_loss=criterion(self.answer(batch, predicted), predicted),
-                     **self.extra_losses(batch, predicted))
+        track = criterion(self.answer(batch, predicted), predicted)
+        parts = {**({} if track is None else dict(track_loss=track)), **self.extra_losses(batch, predicted)}
+        if not parts:
+            raise ValueError(f"{type(self).__name__} has no losses of its own, so it needs a criterion on the position")
         return sum(q.to(predicted.position.device) for q in parts.values()), {k: q.item() for k, q in parts.items()}
 
     def extra_losses(self, batch, predicted):

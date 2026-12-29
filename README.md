@@ -38,6 +38,16 @@ python3.12 -m venv .venv && .venv/bin/pip install -r requirements.txt
 .venv/bin/python -m pytest -q
 ```
 
+To see what a trained model detects, add its boxes to runs you already have, then open their `viewer.html`:
+
+```sh
+.venv/bin/python -m src detections runs/bird_flyby     # newest checkpoint in occlusion_exp/model_artifacts/model0/
+.venv/bin/python -m src detections occlusion_exp/train/*/bird_dive --checkpoint path/to/checkpoint.pt
+```
+
+Orange is the model, green the truth; pick `model0_0` in the list if the run also has tracker results. No box is drawn
+below 50% confidence. `model0` was trained on the visible camera with its 1.7° lens, so older, wider runs do not suit it.
+
 Useful options: `--physics dusk`, `--sensors stereo`, `--seed 3`, `--frames 60`,
 `--set env.cn2=2e-12`, `--set thermal.netd_k=0.1`; for `run`, also `--artifacts none`, `--artifacts=-haze,-turbulence`
 and `--raw` (16-bit counts). `thermal.*` settings and the thermal artifacts need a setup with a thermal camera, such as
@@ -45,29 +55,31 @@ and `--raw` (16-bit counts). `thermal.*` settings and the thermal artifacts need
 
 | Flight (`src/configs/waypoints/`) | What it stresses |
 |---|---|
-| `bird_flyby` | crossing below the tree tops: pan, vibration, moving platform, passing behind trees |
+| `bird_flyby` | crossing below the tree tops, passing behind a tree (6 s) |
 | `bird_climb` | take-off, climbing to 6 m between trees while receding by 60 m (10 s) |
 | `bird_approach` | 1 km to 500 m head-on between trees, so apparent size doubles (20 s) |
 | `bird_circle` | banked circles between trees, rising from 3 m to 6 m: seen from every side (12 s) |
 | `bird_dive` | drop from tree-top height (8 m) to 2.5 m, then levels out between trees (8 s) |
 | `bird_landing` | glides down between trees and settles on the ground: no motion to go by at the end (10 s) |
 | `bird_recede` | straight away from the camera between trees, tail-on (8 s) |
-| `bird_treeline` | low crossing behind a row of trees, two of them close together: repeated loss (8 s) |
-| `bird_uturn` | crosses between trees, turns and crosses back: the pan reverses (10 s) |
+| `bird_treeline` | low, slow crossing behind three trees: repeated loss (8 s) |
+| `bird_uturn` | crosses between trees, turns and crosses back: its motion across the image reverses (10 s) |
 | `bird_zigzag` | weaves between trees every 3 s: direction and bank keep reversing (12 s) |
 
-Every flight stays among the trees, 1 m to 8.5 m above the ground. After changing a flight, run `python tools/aim.py`
-to point the cameras at it again.
+Every flight stays among the trees, 1 m to 8.5 m above the ground, and inside the view of cameras that neither move
+nor turn. That view is only 22 m wide at 740 m, so birds that cross it fly slowly, at about 2 to 8 m/s. After changing a
+flight, run `python tools/aim.py` to point the cameras at the middle of it; a route that does not fit is refused.
 
 | Sensors (`--sensors`) | |
 |---|---|
 | `default` | one visible camera about 1 km from the bird, which covers about 10 to 50 pixels (`bird_approach` starts at 1 km and closes to 500 m) |
 | `dual` | a visible and a thermal camera on one platform, 500 m to 1 km away |
-| `stereo` | two visible cameras 40 m apart, 500 m to 1 km away |
+| `stereo` | two visible cameras 40 m apart (20 m for `bird_approach`), 500 m to 1 km away |
 
-The lenses are telephoto (visible 1.7°, thermal 1.0° across), so the
-1.5 m bird covers about 4 pixels in the thermal image at 1 km and about 100 in the visible image at 500 to 600 m
-(area of the visible mask, which swings about 2x through a wing beat). The mount is a stabilised tracking head.
+The lenses are telephoto (both 1.7° across), so at 740 m the 1.5 m
+bird typically covers about 20 pixels in the thermal image and about 65 in the visible one (area of its mask, which
+swings about 2x through a wing beat). The mount is fixed and only vibrates
+a little.
 
 | Physics (`src/configs/physics/`) | |
 |---|---|
@@ -98,8 +110,8 @@ elevation above the horizontal, roll clockwise as seen from behind). Each is eit
 `[[t, a, b, c], ...]`, joined smoothly and held before the first and after the last. Platform vibration is added on top.
 Because positions are absolute, a sensor setup has one file per flight: `src/configs/sensors/<setup>/<flight>.json`,
 for the setups listed above (`stereo` is 40 m wide because a narrow base measures nothing at these ranges).
-`--sensors` takes a setup name, your own folder of `<flight>.json` files, or a single JSON file. With fields of view this narrow, pointing is solved from the flight
-path: after changing a flight, run `python tools/aim.py <flight>` to rewrite its sensor files.
+`--sensors` takes a setup name, your own folder of `<flight>.json` files, or a single JSON file. In these files every camera is fixed, and
+its direction is solved from the flight path: after changing a flight, run `python tools/aim.py <flight>` to rewrite its sensor files.
 
 A `Frame` has the image, timestamp, lens calibration and the exact camera pose, and nothing about the bird.
 `o.truth(t)` is for `fit` and scoring only.
@@ -124,7 +136,7 @@ Both are passive: they emit nothing and measure no range. Depth exists only in t
 chromatic aberration, dust, photon shot noise, read and row noise, PRNU/DSNU, hot and blinking pixels, full-well clipping,
 12-bit ADC, Bayer mosaic, lagging auto-exposure, sharpening, JPEG.
 
-**Thermal (160x120 uncooled LWIR).** 8-14 um blackbody radiance, bolometer time lag, NETD noise, column stripes, fixed
+**Thermal (272x204 uncooled LWIR).** 8-14 um blackbody radiance, bolometer time lag, NETD noise, column stripes, fixed
 pattern that drifts until the next shutter calibration (which freezes the image), narcissus, dead pixels, automatic
 gain that pumps.
 
@@ -200,8 +212,9 @@ o = Observation(scenario, sensors, conditions={"full_occlusion": {"seconds": 2},
 ### Training under occlusion
 
 ```sh
-python -m src.occulusion_benchmark --model model0          # WANDB_MODE=offline to log locally only
-python -m src.occulusion_benchmark --sets 2 --frames 60 --epochs 3     # a quick try, in an empty occlusion_exp/
+python src/experiment.py --model model0          # WANDB_MODE=offline to log locally only
+python src/experiment.py --model model0 model1   # train both and compare them after every epoch
+python src/experiment.py --sets 2 --frames 60 --epochs 3     # a quick try, in an empty occlusion_exp/
 ```
 
 Renders `--sets` random sets (each condition and artifact on with a 25% chance) into `occlusion_exp/train/` and, for the
@@ -218,8 +231,18 @@ frames. The loss is the criterion on the filtered track, which also reaches the 
 `detection_loss` (where the bird is, or that it cannot be seen), `box_loss` (its size) and `distance_loss` (how far it
 is, judged from one frame). Each is logged separately.
 
-A model is a class `Model0` in `src/models/model0/model0.py` that takes the device to run on, with its network in `net`.
+`model1` is the detection phase of `model0` alone: the same CNN without the filter. Its position is that of the
+detection in each single frame, so it means nothing where the bird is hidden.
+
+With several models, each epoch trains and tests them one after the other on the same batches, then prints a table with
+one row per model. `ms_per_frame` is the average time to predict one test frame, without loading it. Each model has its
+own checkpoint and wandb run; one that has done fewer epochs catches up first. `loss` and `track_loss` depend on the
+criterion, so compare models with different criteria by the other columns.
+
+A model is a class such as `Model0` in `src/models/model0/model0.py` that takes the device to run on, with its network in `net`.
 Its `predict(batch)` takes a `DataLoader` batch and returns a `PredictionBatch`; `PredictionModel` provides `train` and
-`eval`. The criterion is `nll` (Gaussian likelihood, trains position and covariance) or `mse` (position only). Override
-`extra_losses` to add losses of your own to the criterion, as `model0` does for detection.
+`eval`. The criterion is `nll` (Gaussian likelihood, trains position and covariance) `mse` (position only) or `detection` (no loss on the
+position, only `detection_loss`, `box_loss` and `distance_loss`). Each model has a `default_criterion`: `nll`, but
+`detection` for `model1`. `--criterion` sets one for all models; with `detection`, the filter of `model0` stays
+untrained. Override `extra_losses` to add losses of your own to the criterion, as `model0` does for detection.
 

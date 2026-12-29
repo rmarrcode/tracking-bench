@@ -1,9 +1,9 @@
 import json
 import numpy as np
 import pytest
-from src import occulusion_benchmark as benchmark
+from src import experiment as benchmark
 from src.models.base import PredictionBatch
-from src.occulusion_benchmark import DataLoader, nll
+from src.experiment import DataLoader, nll
 from util import observe
 
 
@@ -29,6 +29,30 @@ def test_loader_gives_the_bird_position_and_camera_pose_of_each_frame(tmp_path):
     # lens distortion is ignored and the pose is for the middle row, so allow a few mrad
     assert np.abs(pixel - centre).max() < 5e-3 * c["fx"]
 
+
+def test_flights_rendered_with_other_cameras_are_not_reused(tmp_path):
+    render = lambda: benchmark.occulusion_data_cache([], tmp_path, [], ["bird_dive"], frames=2, clip=2)
+    render()
+    assert len(render().clips) == 1                     # the same cameras: reused
+    file = tmp_path / "bird_dive/truth/run.json"
+    saved = json.loads(file.read_text())
+    saved["config"]["visible"]["angles"][1][1] += 1     # a camera that turned
+    file.write_text(json.dumps(saved))
+    with pytest.raises(ValueError, match="other cameras"):
+        render()
+
+
+def test_model_bends_rays_the_way_the_lens_does():
+    torch = pytest.importorskip("torch")
+    from src.models.model0.model0 import bend, unbend
+    from src.scenarios import ScenarioConfig, SensorConfig
+    cam = SensorConfig.named("default", "bird_dive").camera("visible", ScenarioConfig.named("bird_dive"))
+    slope = torch.tensor([[0., 0], [.01, -.005], [-.014, .01]]).double()
+    o, R = cam.pose(np.zeros(3))
+    ahead = np.concatenate([slope.numpy(), np.ones((3, 1))], 1)
+    seen = (cam.project(o + np.einsum("tij,tj->ti", R, ahead), np.zeros(3))[0] - [cam.cx, cam.cy]) / cam.f
+    assert np.abs(bend(slope).numpy() - seen).max() * cam.f < .05        # pixels, of about 7
+    assert (unbend(bend(slope)) - slope).abs().max() * cam.f < .001
 
 
 def test_criterion_is_the_gaussian_likelihood_of_the_covariance():
@@ -128,7 +152,7 @@ def test_track_and_detection_are_trained_at_the_same_time(tmp_path):
 def test_training_is_saved_and_continued(tmp_path, monkeypatch):
     torch = pytest.importorskip("torch")
     pytest.importorskip("wandb")
-    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(benchmark, "ROOT", tmp_path / "occlusion_exp")
     monkeypatch.setenv("WANDB_MODE", "disabled")
     monkeypatch.setattr(benchmark, "TRAIN_FLIGHTS", ("bird_dive",))
     file = tmp_path / "occlusion_exp/model_artifacts/model0/checkpoint.pt"
@@ -150,4 +174,67 @@ def test_a_gpu_is_used_if_there_is_one(monkeypatch, cuda, mps, want):
     if not cuda:
         with pytest.raises(SystemExit, match="not available"):
             benchmark.pick_device("cuda:1")
+
+
+
+def test_model1_is_the_detection_phase_of_model0(tmp_path):
+    torch = pytest.importorskip("torch")
+    from src.models.model0.model0 import Model0, bend
+    from src.models.model1.model1 import Model1
+    observe("bird_flyby", 4).save(tmp_path / "bird_flyby", log=None, aux=False)
+    batch = next(iter(DataLoader(tmp_path, batch=1, clip=4)))
+    both, alone = Model0("cpu"), Model1("cpu")
+    alone.net.detector.load_state_dict(both.net.detector.state_dict())
+    with torch.no_grad():
+        a, b = both.predict(batch), alone.predict(batch)
+    assert all(torch.equal(getattr(a, k), getattr(b, k)) for k in ("heat", "sizes", "confidence", "box", "far"))
+
+    # the position lies on the ray through the middle of the box, at the detected distance
+    q = np.einsum("btji,btj->bti", batch["camera_rotation"], b.position.numpy() - batch["camera_position"])
+    assert np.allclose(q[..., 2], b.far[..., 0], rtol=1e-4)
+    seen = bend(torch.tensor(q[..., :2] / q[..., 2:])).numpy()
+    c = json.loads((tmp_path / "bird_flyby/sensor/calibration.json").read_text())["visible"]
+    box, (h, w) = b.box.numpy(), batch["image"].shape[2:4]
+    middle = (box[..., :2] + box[..., 2:]) / 2 - [(w - 1) / 2, (h - 1) / 2]
+    assert np.abs(seen * c["fx"] - middle).max() < .1
+
+
+@pytest.mark.parametrize("name", ["model0", "model1"])
+def test_detection_criterion_trains_only_the_detector(tmp_path, name):
+    torch = pytest.importorskip("torch")
+    observe("bird_flyby", 4).save(tmp_path / "bird_flyby", log=None, aux=False)
+    batch = next(iter(DataLoader(tmp_path, batch=1, clip=4)))
+    torch.manual_seed(0)
+    model = benchmark.get_model(name, "cpu")
+    before = {k: v.clone() for k, v in model.net.state_dict().items()}
+    opt = torch.optim.Adam(model.net.parameters(), lr=3e-3)
+    stats = [model.train(batch, benchmark.CRITERIA["detection"], opt) for _ in range(40)]
+    assert "track_loss" not in stats[0]
+    assert stats[-1]["detection_loss"] < .5 * stats[0]["detection_loss"]
+    changed = {k.split(".")[0] for k, v in model.net.state_dict().items() if not torch.equal(v, before[k])}
+    assert changed == {"detector"}
+
+
+def test_models_are_compared_on_the_same_batches_and_late_ones_catch_up(tmp_path, monkeypatch, capsys):
+    torch = pytest.importorskip("torch")
+    pytest.importorskip("wandb")
+    from src.models.model0.model0 import Model0
+    monkeypatch.setattr(benchmark, "ROOT", tmp_path / "occlusion_exp")
+    monkeypatch.setenv("WANDB_MODE", "disabled")
+    monkeypatch.setattr(benchmark, "TRAIN_FLIGHTS", ("bird_dive",))
+    seen, train = [], Model0.train
+    monkeypatch.setattr(Model0, "train", lambda self, batch, *a: (
+        seen.append((type(self).__name__, batch["time"].tolist())), train(self, batch, *a))[1])
+    run = lambda *a: benchmark.main(["--sets", "1", "--frames", "48", "--device", "cpu", *a])
+    run("--model", "model0", "--epochs", "1")
+    seen.clear()
+    capsys.readouterr()
+    run("--model", "model0", "model1", "--epochs", "2")
+    assert [k for k, _ in seen] == ["Model1"] * 2 + ["Model0"] * 2 + ["Model1"] * 2    # epoch 1, then epoch 2 of both
+    assert [t for _, t in seen[2:4]] == [t for _, t in seen[4:]]
+    out = capsys.readouterr().out
+    first, second = out.split("\nepoch 1\n")[1].split("\nepoch 2\n")
+    assert "model0" not in first and "model0" in second and "model1" in second and "ms_per_frame" in second
+    for name in ("model0", "model1"):
+        assert torch.load(tmp_path / f"occlusion_exp/model_artifacts/{name}/checkpoint.pt")["epoch"] == 2
 

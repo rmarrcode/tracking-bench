@@ -1,25 +1,32 @@
 """Occlusion benchmark: renders flights under random conditions and artifacts once, serves them as batches of short
-clips, and trains a model on them.
+clips, and trains one or more models on them, comparing their results and speed after every epoch.
 
-    python -m src.occulusion_benchmark --model model0
+    python src/experiment.py --model model0 model1
 
-Running it again reuses what is rendered and continues from the last finished epoch.
+Running it again reuses what is rendered and continues each model from its last finished epoch.
 """
 import argparse
+import contextlib
 import importlib
 import json
+import sys
 from pathlib import Path
 import cv2
 import numpy as np
-from .conditions import CONDITIONS, resolve
-from .evaluate import HIDDEN, load_truth
-from .interface import Observation
-from .scenarios import SCENARIOS, ScenarioConfig, SensorConfig
-from .sensors import ARTIFACTS
+import torch    # here, so that the data can be used without them
+import wandb
+
+PROJECT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PROJECT))    # so that this file can also be run directly
+from src.conditions import CONDITIONS, resolve  # noqa: E402
+from src.evaluate import HIDDEN, load_truth  # noqa: E402
+from src.interface import Observation  # noqa: E402
+from src.scenarios import SCENARIOS, ScenarioConfig, SensorConfig  # noqa: E402
+from src.sensors import ARTIFACTS  # noqa: E402
 
 TEST_FLIGHTS = ("bird_flyby",)      # held out for testing
 TRAIN_FLIGHTS = tuple(f for f in SCENARIOS if f not in TEST_FLIGHTS)
-ROOT = Path("occlusion_exp")
+ROOT = PROJECT / "occlusion_exp"
 
 
 class DataLoader:
@@ -103,6 +110,9 @@ def occulusion_data_cache(conditions, path, artifacts=ARTIFACTS, flights=TRAIN_F
             if (saved["conditions"], saved["artifacts"], saved["frames"]) != (conditions, sorted(o.artifacts), o.frames):
                 raise ValueError(f"{out} was rendered with other conditions, artifacts or frames; "
                                  "delete it or use another path")
+            if saved["config"] != json.loads(json.dumps(o.sensors.sensors)):
+                raise ValueError(f"{out} was rendered with other cameras, such as the earlier ones that followed the "
+                                 "bird; delete it or use another path")
         else:
             o.save(partial, aux=False)      # renamed only when complete, so an interrupted render is never reused
             partial.rename(out)
@@ -129,7 +139,9 @@ def random_sets(split, count, flights, seed, frames=None, **loader_kw):
 
 def mixed(loaders, rng):
     """Every batch of every loader once, in random order. A batch stays within one set: image sizes differ between
-    sets."""
+    sets. Depends on nothing but `rng`, so every model can be given the same batches."""
+    for q in loaders:
+        q.rng = np.random.default_rng(rng.integers(2 ** 32))
     passes = [iter(q) for q in loaders]
     for k in rng.permutation(np.repeat(np.arange(len(loaders)), [len(q) for q in loaders])):
         yield next(passes[k])
@@ -148,7 +160,13 @@ def mse(position, predicted):
     return ((position - predicted.position) / 100).square().sum(-1).mean()
 
 
-CRITERIA = dict(nll=nll, mse=mse)
+def detection(position, predicted):
+    """Nothing on the position: leaves only the losses a model adds for its detections, so that just the detection
+    phase is trained and scored."""
+    return None
+
+
+CRITERIA = dict(nll=nll, mse=mse, detection=detection)
 
 
 def pick_device(name=None):
@@ -164,7 +182,7 @@ def pick_device(name=None):
 
 def get_model(name, device):
     """A fresh model on `device`: class Model0 of src/models/model0/model0.py for "model0"."""
-    return getattr(importlib.import_module(f"{__package__}.models.{name}.{name}"), name.capitalize())(device)
+    return getattr(importlib.import_module(f"src.models.{name}.{name}"), name.capitalize())(device)
 
 
 def save_checkpoint(path, model, opt, epoch, run_id):
@@ -176,12 +194,16 @@ def save_checkpoint(path, model, opt, epoch, run_id):
 
 
 def test_model(model, loaders, criterion):
-    """Mean of the loss and its parts, and median position error over all frames, those that show the bird and those
-    that do not."""
-    losses, errors, unseen = [], [], []
+    """Mean of the loss and its parts, median position error over all frames, those that show the bird and those that
+    do not, and the average time to predict one frame, without loading it."""
+    losses, errors, unseen, seconds, warm = [], [], [], 0., set()
     for loader in loaders:
         for batch in loader:
+            if batch["image"].shape not in warm:    # the first batch of each shape is slow: run it once untimed
+                warm.add(batch["image"].shape)
+                model.eval(batch, criterion)
             result = model.eval(batch, criterion)
+            seconds += result.pop("seconds")
             errors.append(result.pop("error_m").ravel())
             losses.append(result)
             unseen.append((~batch["delivered"] | (batch["visibility"] < HIDDEN)).ravel())
@@ -191,51 +213,81 @@ def test_model(model, loaders, criterion):
     for name, rows in (("seen", errors[~unseen]), ("unseen", errors[unseen])):
         if len(rows):
             out[f"error_{name}_m"] = np.median(rows)
+    out["ms_per_frame"] = 1000 * seconds / len(errors)
     return {key: float(value) for key, value in out.items()}
 
 
+def print_comparison(epoch, results):
+    """results: {model: {name: value}}. One row per model; "-" where a model has no such value."""
+    keys = list(dict.fromkeys(k for r in results.values() for k in r))
+    rows = [["", *keys]] + [[name, *(f"{r[k]:.3g}" if k in r else "-" for k in keys)] for name, r in results.items()]
+    widths = [max(map(len, column)) for column in zip(*rows)]
+    print(f"epoch {epoch}")
+    for row in rows:
+        print("  " + "  ".join([row[0].ljust(widths[0]), *(c.rjust(w) for c, w in zip(row[1:], widths[1:]))]))
+    sys.stdout.flush()
+
+
+class Trainee:
+    """A model being trained, with its criterion, optimiser and checkpoint."""
+
+    def __init__(self, name, device, lr, criterion=None):
+        torch.manual_seed(0)    # so that models that share a network start with the same weights
+        self.name, self.model = name, get_model(name, device)
+        self.criterion = criterion or self.model.default_criterion
+        self.opt = torch.optim.Adam(self.model.net.parameters(), lr=lr)
+        self.file = ROOT / "model_artifacts" / name / "checkpoint.pt"
+        self.done, self.run_id, self.run = 0, None, None
+        if self.file.exists():
+            saved = torch.load(self.file, map_location=device)
+            self.model.net.load_state_dict(saved["model"])
+            self.opt.load_state_dict(saved["opt"])
+            for group in self.opt.param_groups:
+                group["lr"] = lr
+            self.done, self.run_id = saved["epoch"], saved["run_id"]
+            print(f"continuing {self.file} after epoch {self.done}")
+
+    def epoch(self, epoch, train, test):
+        """Trains on all of `train` once, saves, and returns the results on `test`."""
+        criterion = CRITERIA[self.criterion]
+        for batch in mixed(train, np.random.default_rng(epoch)):
+            stats = self.model.train(batch, criterion, self.opt)
+            self.run.log({"epoch": epoch, **{f"train/{k}": v for k, v in stats.items()}})
+        results = test_model(self.model, test, criterion)
+        self.run.log({"epoch": epoch, **{f"test/{k}": v for k, v in results.items()}})
+        save_checkpoint(self.file, self.model, self.opt, epoch, self.run.id)
+        self.done = epoch
+        return results
+
+
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog="python -m src.occulusion_benchmark")
-    parser.add_argument("--model", default="model0", help="a folder in src/models")
+    parser = argparse.ArgumentParser(prog="python src/experiment.py")
+    parser.add_argument("--model", nargs="+", default=["model0"], help="one or more folders in src/models")
     parser.add_argument("--epochs", type=int, default=10000, help="in total, counting those already done")
-    parser.add_argument("--criterion", choices=CRITERIA, default="nll")
+    parser.add_argument("--criterion", choices=CRITERIA, help="for every model (default: each model's own)")
     parser.add_argument("--lr", type=float, default=3e-4)
     parser.add_argument("--sets", type=int, default=100, help="random sets to render, for training and for testing each")
     parser.add_argument("--frames", type=int, help="frames per flight (default: the whole flight)")
     parser.add_argument("--device", help="cuda, cuda:1, mps or cpu (default: a GPU if there is one)")
     args = parser.parse_args(argv)
-    import torch    # here, so that the data can be used without them
-    import wandb
 
     device = pick_device(args.device)
     print(f"running on {device}" + (f" ({torch.cuda.get_device_name(device)})" if device.type == "cuda" else ""))
-    model = get_model(args.model, device)   # first: a bad name fails before rendering
-    criterion = CRITERIA[args.criterion]
-    opt = torch.optim.Adam(model.net.parameters(), lr=args.lr)
-    file = ROOT / "model_artifacts" / args.model / "checkpoint.pt"
-    done, run_id = 0, None
-    if file.exists():
-        saved = torch.load(file, map_location=model.device)
-        model.net.load_state_dict(saved["model"])
-        opt.load_state_dict(saved["opt"])
-        for group in opt.param_groups:
-            group["lr"] = args.lr
-        done, run_id = saved["epoch"], saved["run_id"]
-        print(f"continuing {file} after epoch {done}")
+    # first: a bad name fails before rendering
+    models = [Trainee(name, device, args.lr, args.criterion) for name in dict.fromkeys(args.model)]
 
     train = random_sets("train", args.sets, TRAIN_FLIGHTS, seed=0, frames=args.frames)
     test = random_sets("test", args.sets, TEST_FLIGHTS, seed=1, frames=args.frames, shuffle=False, stride=16)
 
-    with wandb.init(project="occlusion_exp", name=args.model, id=run_id, resume="allow",
-                    config={**vars(args), "device": str(device)}, allow_val_change=True, dir=ROOT) as run:
-        for epoch in range(done + 1, args.epochs + 1):
-            for batch in mixed(train, np.random.default_rng(epoch)):
-                stats = model.train(batch, criterion, opt)
-                run.log({"epoch": epoch, **{f"train/{k}": v for k, v in stats.items()}})
-            results = test_model(model, test, criterion)
-            run.log({"epoch": epoch, **{f"test/{k}": v for k, v in results.items()}})
-            save_checkpoint(file, model, opt, epoch, run.id)
-            print(f"epoch {epoch}: " + ", ".join(f"{k} {v:.3g}" for k, v in results.items()), flush=True)
+    with contextlib.ExitStack() as runs:
+        for m in models:        # one wandb run per model, all open at once
+            m.run = runs.enter_context(wandb.init(
+                project="occlusion_exp", name=m.name, id=m.run_id, resume="allow", reinit="create_new",
+                config={**vars(args), "model": m.name, "criterion": m.criterion, "device": str(device)},
+                allow_val_change=True, dir=ROOT))
+        for epoch in range(min(m.done for m in models) + 1, args.epochs + 1):
+            # a model that is ahead waits until the others have caught up
+            print_comparison(epoch, {m.name: m.epoch(epoch, train, test) for m in models if m.done < epoch})
 
 
 if __name__ == "__main__":

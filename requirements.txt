@@ -2,4 +2,4 @@ numpy>=2.0
 opencv-python-headless>=4.10
 pytest>=8
 torch>=2.4
-wandb>=0.17
+wandb>=0.20

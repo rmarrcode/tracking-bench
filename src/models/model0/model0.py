@@ -14,6 +14,7 @@ from ...scenarios import VISIBLE
 from ..base import PredictionBatch, PredictionModel
 
 EDGE = float(np.tan(np.radians(VISIBLE["fov"]) / 2))    # slope of the ray at the left and right edges of the image
+CORNER = EDGE ** 2 * (1 + (VISIBLE["height"] / VISIBLE["width"]) ** 2)      # squared slope at the image corner
 RANGE = 800.                                            # metres; flights are 500 m to 1 km away
 WINDOW = 2                                              # cells around the peak that make up one detection
 FAR_SD = 200.                                           # metres; error of an untrained guess at the distance
@@ -23,13 +24,27 @@ GATE = 3.                                               # sd; detections further
 
 @dataclass(frozen=True, eq=False)
 class Track(PredictionBatch):
-    """The filtered track, and the detections it was made from."""
+    """Where the bird is in the world, and the detections that was worked out from."""
     heat: object        # (B, T, 1 + h*w) log probability that the bird is not visible, then that it is in each cell
     sizes: object       # (B, T, h*w, 2) log of box width and height as a fraction of the image width, for each cell
-    grid: object        # (h*w, 2) slope (right, down) of the ray through each cell
+    grid: object        # (h*w, 2) slope (right, down) at which each cell is seen, see bend
     confidence: object  # (B, T) 0 to 1: probability that the bird is visible where it was detected
     box: object         # (B, T, 4) [x0, y0, x1, y1] in pixels, centred on the detection
     far: object         # (B, T, 2) distance along the camera axis judged from that frame alone, and its sd, metres
+
+
+def bend(slope):
+    """Slope (..., 2) of a ray -> slope at which the lens shows it. The bird can be anywhere in the image, and lens
+    distortion moves it by over a pixel towards the edges."""
+    return slope * (1 + VISIBLE["k1"] * slope.square().sum(-1, keepdim=True) / CORNER)
+
+
+def unbend(seen):
+    """Inverse of bend."""
+    slope = seen
+    for _ in range(4):
+        slope = seen / (1 + VISIBLE["k1"] * slope.square().sum(-1, keepdim=True) / CORNER)
+    return slope
 
 
 def within(x, most):
@@ -55,8 +70,8 @@ class Detector(nn.Module):
         nn.init.zeros_(self.measure[-1].bias)
 
     def forward(self, image):
-        """Image (N, 3, H, W) in 0 to 1 -> per frame: heat, sizes and grid as in Track; at (N, 2), the slope of the ray
-        to the bird; size (N, 2); confidence (N,); far (N,) metres; and sd (N, 3) of at and far."""
+        """Image (N, 3, H, W) in 0 to 1 -> per frame: heat, sizes and grid as in Track; at (N, 2), the slope at
+        which the bird is seen, see bend; size (N, 2); confidence (N,); far (N,) metres; and sd (N, 3) of at and far."""
         H, W = image.shape[-2:]
         f = self.features(image - .5)
         h, w = f.shape[-2:]
@@ -101,7 +116,7 @@ class KalmanFilter(nn.Module):
     def __init__(self):
         super().__init__()
         log = lambda *v: nn.Parameter(torch.tensor(v).log())
-        self.at = log(2e-3)                 # before the first detection the bird is this close to the camera axis,
+        self.at = log(6e-3)                 # before the first detection the bird is this close to the camera axis,
         self.far = log(250.)                # this close to RANGE,
         self.speed = log(10., 10., 1.)      # and this fast: sd to the east, north and up
         self.jolt = log(5., 5., 1.)         # change of velocity over one second, sd
@@ -165,33 +180,41 @@ class Net(nn.Module):
 
 
 class Model0(PredictionModel):
+    network = Net
+
     def __init__(self, device="cpu"):
         self.device = device
-        self.net = Net().to(self.device)
+        self.net = self.network().to(self.device)
 
     def _put(self, value):
         return torch.as_tensor(value, device=self.device).float()
 
-    def predict(self, batch):
-        """A DataLoader batch -> Track. Uses the images, their times, which were lost, and the camera poses."""
+    def detect(self, batch):
+        """The detection phase, on each frame by itself. A DataLoader batch -> at, far and sd as in Detector, but
+        (B, T, ...), and the fields of Track that describe the detections."""
         image = self._put(batch["image"]).movedim(-1, 2) / 255
         B, T, _, H, W = image.shape
         heat, sizes, grid, at, size, confidence, far, sd = self.net.detector(image.flatten(0, 1))
         split = lambda q: q.unflatten(0, (B, T))
-        position, factor = self.net.filter(*map(split, (at, far, sd, confidence)), *(
-            torch.as_tensor(batch[k]) for k in ("delivered", "time", "camera_position", "camera_rotation")))
         centre = at * W / 2 / EDGE + at.new_tensor([(W - 1) / 2, (H - 1) / 2])
         half = size.exp() * W / 2
-        return Track(position, factor, heat=split(heat), sizes=split(sizes), grid=grid,
-                     confidence=split(confidence) * self._put(batch["delivered"]),
-                     box=split(torch.cat([centre - half, centre + half], -1)),
-                     far=split(torch.stack([far, sd[:, 2]], -1)))
+        return split(at), split(far), split(sd), dict(
+            heat=split(heat), sizes=split(sizes), grid=grid,
+            confidence=split(confidence) * self._put(batch["delivered"]),
+            box=split(torch.cat([centre - half, centre + half], -1)),
+            far=split(torch.stack([far, sd[:, 2]], -1)))
+
+    def predict(self, batch):
+        """A DataLoader batch -> Track. Uses the images, their times, which were lost, and the camera poses."""
+        at, far, sd, detections = self.detect(batch)
+        position, factor = self.net.filter(unbend(at), far, sd, detections["confidence"], *(
+            torch.as_tensor(batch[k]) for k in ("delivered", "time", "camera_position", "camera_rotation")))
+        return Track(position, factor, **detections)
 
     def extra_losses(self, batch, track):
         """Trains the detector on where the bird is in each image, whether it can be seen, how big it is and how far."""
-        # Lens distortion is left out: the cameras follow the bird, and near the axis it is far below a pixel.
         q = np.einsum("btji,btj->bti", batch["camera_rotation"], batch["position"] - batch["camera_position"])
-        at = self._put(q[..., :2] / q[..., 2:])
+        at = bend(self._put(q[..., :2] / q[..., 2:]))
         delivered = self._put(batch["delivered"]).bool()
         step = track.grid[1, 0] - track.grid[0, 0]
         # shared between the four cells around the bird, so that their weighted mean is exactly where it is
