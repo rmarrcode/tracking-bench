@@ -1,0 +1,15 @@
+# All Exocortex settings for this project.
+
+# Cloud instance: paste the SSH command from Vast.ai after "ssh =".
+# :c connects, :cl comes back to this computer.
+[cloud]
+ssh = ssh -p 14017 root@91.150.160.38 -L 8080:localhost:8080
+# Press F5 in nvim, in any file of this project, to debug the occlusion benchmark.
+# Runs in runs/debug (ignored by git), so the renders and checkpoint in occlusion_exp/ are not touched.
+[debug]
+name = Occlusion benchmark
+python = ../.venv/bin/python
+cwd = runs/debug
+module = src.experiment
+args = --model model0 --sets 1 --frames 16
+env = PYTHONPATH=../.. WANDB_MODE=disabled PYTHONDONTWRITEBYTECODE=1
