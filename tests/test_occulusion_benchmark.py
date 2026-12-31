@@ -2,6 +2,7 @@ import json
 import numpy as np
 import pytest
 from src import experiment as benchmark
+from src.evaluate import average_precision
 from src.models.base import PredictionBatch
 from src.experiment import DataLoader, nll
 from util import observe
@@ -177,13 +178,13 @@ def test_a_gpu_is_used_if_there_is_one(monkeypatch, cuda, mps, want):
 
 
 
-def test_model1_is_the_detection_phase_of_model0(tmp_path):
+def test_detector_baseline_is_the_detection_phase_of_model0(tmp_path):
     torch = pytest.importorskip("torch")
     from src.models.model0.model0 import Model0, bend
-    from src.models.model1.model1 import Model1
+    from src.models.detector_baseline.detector_baseline import DetectorBaseline
     observe("bird_flyby", 4).save(tmp_path / "bird_flyby", log=None, aux=False)
     batch = next(iter(DataLoader(tmp_path, batch=1, clip=4)))
-    both, alone = Model0("cpu"), Model1("cpu")
+    both, alone = Model0("cpu"), DetectorBaseline("cpu")
     alone.net.detector.load_state_dict(both.net.detector.state_dict())
     with torch.no_grad():
         a, b = both.predict(batch), alone.predict(batch)
@@ -199,7 +200,7 @@ def test_model1_is_the_detection_phase_of_model0(tmp_path):
     assert np.abs(seen * c["fx"] - middle).max() < .1
 
 
-@pytest.mark.parametrize("name", ["model0", "model1"])
+@pytest.mark.parametrize("name", ["model0", "detector_baseline"])
 def test_detection_criterion_trains_only_the_detector(tmp_path, name):
     torch = pytest.importorskip("torch")
     observe("bird_flyby", 4).save(tmp_path / "bird_flyby", log=None, aux=False)
@@ -229,12 +230,98 @@ def test_models_are_compared_on_the_same_batches_and_late_ones_catch_up(tmp_path
     run("--model", "model0", "--epochs", "1")
     seen.clear()
     capsys.readouterr()
-    run("--model", "model0", "model1", "--epochs", "2")
-    assert [k for k, _ in seen] == ["Model1"] * 2 + ["Model0"] * 2 + ["Model1"] * 2    # epoch 1, then epoch 2 of both
+    run("--model", "model0", "detector_baseline", "--epochs", "2")
+    late = ["DetectorBaseline"] * 2
+    assert [k for k, _ in seen] == late + ["Model0"] * 2 + late     # epoch 1, then epoch 2 of both
     assert [t for _, t in seen[2:4]] == [t for _, t in seen[4:]]
     out = capsys.readouterr().out
     first, second = out.split("\nepoch 1\n")[1].split("\nepoch 2\n")
-    assert "model0" not in first and "model0" in second and "model1" in second and "ms_per_frame" in second
-    for name in ("model0", "model1"):
+    assert "model0" not in first and "model0" in second and "detector_baseline" in second and "ms_per_frame" in second
+    for name in ("model0", "detector_baseline"):
         assert torch.load(tmp_path / f"occlusion_exp/model_artifacts/{name}/checkpoint.pt")["epoch"] == 2
+
+
+DETECTORS = ["yolox", "detr", "rtdetr"]
+STEPS = dict(yolox=80, detr=250, rtdetr=150)
+
+
+@pytest.mark.parametrize("name", DETECTORS)
+def test_detector_learns_where_the_bird_is_and_when_it_is_not_there(tmp_path, name):
+    torch = pytest.importorskip("torch")
+    observe("bird_flyby", 4).save(tmp_path / "bird_flyby", log=None, aux=False)
+    batch = next(iter(DataLoader(tmp_path, batch=1, clip=4)))
+    x, y = (int(v) for v in batch["box"][0, 0, :2] - [90, 50])      # only the part around the bird, for speed
+    x, y = min(max(x, 0), 480 - 160), min(max(y, 0), 360 - 128)
+    batch["image"], batch["box"] = batch["image"][:, :, y:y + 128, x:x + 160].copy(), batch["box"] - [x, y, x, y]
+    batch["delivered"] = np.array([[True, True, True, False]])
+    batch["image"][0, 2] = batch["image"][0, 2, :1, :1]     # nothing to see
+    batch["image"][0, 3] = 0
+    batch["visibility"][0, 2] = 0
+    torch.manual_seed(0)
+    model = benchmark.get_model(name, "cpu")
+    model.loss(batch, model.predict(batch), benchmark.detection)[0].backward()
+    assert all(p.grad is not None and p.grad.isfinite().all() for p in model.net.parameters())
+
+    opt = torch.optim.Adam(model.net.parameters(), lr=3e-4)
+    stats = [model.train(batch, benchmark.detection, opt) for _ in range(STEPS[name])]
+    assert set(stats[0]) == {"loss", "detection_loss", "box_loss", "distance_loss", "error_m"}
+    with torch.no_grad():
+        found = model.predict(batch)
+    sure = found.confidence[0].tolist()
+    assert min(sure[:2]) > sure[2] and sure[3] == 0
+    assert np.abs(found.box.numpy() + .5 - batch["box"])[0, :2].max() < 6       # pixels
+    # the position lies at the detected distance
+    q = np.einsum("btj,btj->bt", batch["camera_rotation"][..., 2], found.position.numpy() - batch["camera_position"])
+    assert np.allclose(q, found.far[..., 0], rtol=1e-4)
+
+
+@pytest.mark.parametrize("name", DETECTORS)
+def test_detector_copes_with_batches_without_a_bird_and_ignores_the_answer(name):
+    torch = pytest.importorskip("torch")
+    rng, frames = np.random.default_rng(0), (1, 2)
+    batch = dict(image=rng.integers(0, 255, (*frames, 90, 120, 3), np.uint8), delivered=np.ones(frames, bool),
+                 box=np.zeros((*frames, 4), np.float32), has_box=np.zeros(frames, bool),
+                 visibility=np.zeros(frames, np.float32), position=np.full((*frames, 3), 500, np.float32),
+                 camera_position=np.zeros((*frames, 3), np.float32),
+                 camera_rotation=np.tile(np.eye(3, dtype=np.float32), (*frames, 1, 1)))
+    model = benchmark.get_model(name, "cpu")
+    loss, parts = model.loss(batch, before := model.predict(batch), benchmark.detection)
+    loss.backward()
+    assert loss.isfinite() and parts["box_loss"] == parts["distance_loss"] == 0
+    assert all(p.grad is None or p.grad.isfinite().all() for p in model.net.parameters())
+    seen = {k: batch[k] for k in ("image", "delivered", "camera_position", "camera_rotation")}
+    assert torch.equal(model.predict(seen).box, before.box)
+
+
+def test_average_precision_rewards_sure_hits_and_punishes_sure_misses():
+    ap = lambda *rows: average_precision(*map(np.array, zip(*rows)))
+    hit, miss = (lambda sure: (.8, sure, True)), (lambda sure: (.2, sure, True))
+    empty = lambda sure: (0., sure, False)
+    assert ap(hit(.9), hit(.8), empty(.1)) == 1
+    assert ap(hit(.09), hit(.08), empty(.01)) == 1      # only the order of the confidences counts
+    assert ap(hit(.9), miss(.8)) == .5                  # one of two birds found
+    assert ap(hit(.5), empty(.9)) == .5                 # surest where there is no bird
+    assert np.isnan(ap(empty(.5)))
+
+
+def test_true_boxes_score_full_marks_and_hidden_or_lost_frames_do_not_count_as_found():
+    true = np.array([[[10, 10, 20, 20]] * 4], np.float32)
+    batch = dict(box=true, has_box=np.array([[True, True, True, False]]),
+                 delivered=np.array([[True, False, True, True]]), visibility=np.array([[1, 1, 0, 0]], np.float32))
+    rows = benchmark.detection_scores(batch, true - .5, np.ones((1, 4)))
+    assert [(float(q), bool(there)) for q, _, there in rows] == [(1, True), (0, False), (0, False)]
+
+
+def test_detectors_are_compared_on_detection_alone(tmp_path, monkeypatch, capsys):
+    pytest.importorskip("torch")
+    pytest.importorskip("wandb")
+    monkeypatch.setattr(benchmark, "ROOT", tmp_path / "occlusion_exp")
+    monkeypatch.setenv("WANDB_MODE", "disabled")
+    monkeypatch.setattr(benchmark, "TRAIN_FLIGHTS", ("bird_dive",))
+    names = ["detector_baseline", *DETECTORS]
+    benchmark.main(["--model", *names, "--criterion", "detection", "--sets", "1", "--frames", "16", "--epochs", "1",
+                    "--device", "cpu"])
+    head, *rows = capsys.readouterr().out.split("\nepoch 1\n")[1].splitlines()[:5]
+    assert head.split()[:3] == ["ap50", "ap", "iou"] and "track_loss" not in head
+    assert [r.split()[0] for r in rows] == names and all("-" not in r.split() for r in rows)
 

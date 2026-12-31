@@ -142,23 +142,29 @@ class KalmanFilter(nn.Module):
 
         positions, factors = [], []
         for t in range(T):
+            # Predict location of bird
             if t:
                 dt = (time[:, t] - time[:, t - 1])[:, None, None]
                 move = I6 + dt * drift
                 q = torch.cat([torch.cat([dt ** 3 / 3, dt ** 2 / 2], -1), torch.cat([dt ** 2 / 2, dt], -1)], -2)
                 x = (move @ x[..., None])[..., 0]
                 P = move @ P @ move.mT + torch.stack([torch.kron(k, torch.diag(jolt.square())) for k in q])
-            # Linear around the predicted ray, not the detected one: rays that disagree would only meet at the camera.
-            # Slopes are multiplied by the predicted distance, so every row is in metres.
+
+            # Compare with detection
             right, down, ahead = (rotation[:, t].mT @ (x[:, :3] - eye[:, t])[..., None])[..., 0].unbind(-1)
             ahead = ahead.clamp(min=100.)
             unit = torch.stack([ahead, ahead, torch.ones_like(ahead)], -1)
             slope = torch.stack([right / ahead, down / ahead], -1)
             miss = (z[:, t] - torch.cat([slope, ahead[:, None]], -1)) * unit
+
+            # Linearise
             axes = rotation[:, t].mT
             H = torch.cat([axes[:, :2] - slope[..., None] * axes[:, 2:], axes[:, 2:]], 1) @ I6[:3]
+
+            # Soften outiers
             noise = torch.diag_embed(variance[:, t] * unit.square())
             S = H @ P @ H.mT + noise
+
             # A detection far off the track is not trusted as much as it claims.
             off = torch.linalg.solve_triangular(torch.linalg.cholesky(S), miss[..., None], upper=False)
             noise = noise * (off.square().sum(1, keepdim=True) / GATE ** 2).clamp(min=1.)

@@ -213,7 +213,7 @@ o = Observation(scenario, sensors, conditions={"full_occlusion": {"seconds": 2},
 
 ```sh
 python src/experiment.py --model model0          # WANDB_MODE=offline to log locally only
-python src/experiment.py --model model0 model1   # train both and compare them after every epoch
+python src/experiment.py --model model0 detector_baseline   # train both and compare them after every epoch
 python src/experiment.py --sets 2 --frames 60 --epochs 3     # a quick try, in an empty occlusion_exp/
 ```
 
@@ -231,7 +231,7 @@ frames. The loss is the criterion on the filtered track, which also reaches the 
 `detection_loss` (where the bird is, or that it cannot be seen), `box_loss` (its size) and `distance_loss` (how far it
 is, judged from one frame). Each is logged separately.
 
-`model1` is the detection phase of `model0` alone: the same CNN without the filter. Its position is that of the
+`detector_baseline` is the detection phase of `model0` alone: the same CNN without the filter. Its position is that of the
 detection in each single frame, so it means nothing where the bird is hidden.
 
 With several models, each epoch trains and tests them one after the other on the same batches, then prints a table with
@@ -239,10 +239,47 @@ one row per model. `ms_per_frame` is the average time to predict one test frame,
 own checkpoint and wandb run; one that has done fewer epochs catches up first. `loss` and `track_loss` depend on the
 criterion, so compare models with different criteria by the other columns.
 
-A model is a class such as `Model0` in `src/models/model0/model0.py` that takes the device to run on, with its network in `net`.
+A model is a class such as `DetectorBaseline` in `src/models/detector_baseline/detector_baseline.py` that takes the device to run on, with its network in `net`.
 Its `predict(batch)` takes a `DataLoader` batch and returns a `PredictionBatch`; `PredictionModel` provides `train` and
 `eval`. The criterion is `nll` (Gaussian likelihood, trains position and covariance) `mse` (position only) or `detection` (no loss on the
 position, only `detection_loss`, `box_loss` and `distance_loss`). Each model has a `default_criterion`: `nll`, but
-`detection` for `model1`. `--criterion` sets one for all models; with `detection`, the filter of `model0` stays
+`detection` for the detectors. `--criterion` sets one for all models; with `detection`, the filter of `model0` stays
 untrained. Override `extra_losses` to add losses of your own to the criterion, as `model0` does for detection.
+
+### Comparing detectors
+
+```sh
+python src/experiment.py --model detector_baseline yolox detr rtdetr --criterion detection --sets 2
+```
+
+Trains each model on the same batches with its detection losses alone, and prints one row per model after every epoch.
+Nothing is tracked: each frame is judged by itself.
+
+| Model | How it finds the bird |
+|---|---|
+| `detector_baseline` | small CNN that gives a heat map; the box is centred on its peak |
+| `yolox` | larger CNN; every cell of three scales gives a box and a score |
+| `detr` | CNN and transformer; learned queries look at the whole image. Finds nothing for its first several hundred steps; weak on small objects |
+| `rtdetr` | CNN and transformer; queries start at the best places in the image and refine their box in steps |
+
+The last three are compact versions written for this benchmark (`src/models/boxes.py` holds what they share). They start
+from random weights, as the baseline does, so the results say nothing about the published, pretrained networks.
+
+Compare them by the first columns, which are measured the same way for every model on the held-out flight:
+
+- `ap50`: average precision, where a detection is right if it overlaps the bird by at least .5 (IoU). Finding the bird,
+  and being less sure where there is none, both raise it. Needs no confidence threshold.
+- `ap`: the mean over overlaps of .5, .55, ... .95, so it also rewards tight boxes.
+- `iou`: mean overlap in the frames that show the bird, however sure the model is.
+- `ms_per_frame`: time to predict one frame.
+
+Lost frames do not count, and a bird that is less than 15% visible counts as not there. Do not compare `loss`,
+`detection_loss` or `box_loss`: each model defines its own. `distance_loss` and `error_m` judge the distance, which the
+detectors also estimate. For the last three it is learned apart and cannot affect their boxes. wandb has the same
+numbers under `test/`.
+
+Two sets of whole flights are about 180 training steps per epoch, so give `detr` at least ten epochs before judging it.
+`--sets 2` uses the first two of the sets that the default of 100 would render, so more can be added later. `--frames`
+must stay the same for flights that are already rendered. To add a detector, inherit from `BoxModel` in
+`src/models/boxes.py`; the folder `my_detector` must hold `my_detector.py` with the class `MyDetector`.
 
