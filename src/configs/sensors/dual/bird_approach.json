@@ -1,0 +1,28 @@
+{
+  "visible": {
+    "type": "visible",
+    "position": [
+      0.0,
+      -0.0,
+      2.5
+    ],
+    "angles": [
+      0.0,
+      0.1695,
+      0.0
+    ]
+  },
+  "thermal": {
+    "type": "thermal",
+    "position": [
+      0.0,
+      -0.0,
+      2.5
+    ],
+    "angles": [
+      0.0,
+      0.1695,
+      0.0
+    ]
+  }
+}
