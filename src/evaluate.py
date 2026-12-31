@@ -20,6 +20,21 @@ def iou(a, b):
     return w * h / (area(a) + area(b) - w * h)
 
 
+def average_precision(ious, confidence, shown, least=.5):
+    """Area under the precision-recall curve of one detection per frame, 0 to 1. Needs no confidence threshold, so
+    models whose confidences mean different things can be compared.
+
+    ious: overlap with the bird; confidence: of the detection; shown: whether there is a bird to find. A detection is
+    right if there is one and it overlaps it by `least`."""
+    if not shown.any():
+        return float("nan")
+    order = np.argsort(-confidence, kind="stable")
+    right = (shown & (ious >= least))[order]
+    precision = np.cumsum(right) / np.arange(1, len(right) + 1)
+    precision = np.maximum.accumulate(precision[::-1])[::-1]    # the best to be had at this recall or more
+    return float(precision[right].sum() / shown.sum())
+
+
 def first_clear(truth, target):
     for f in truth:
         t = f["targets"][target]

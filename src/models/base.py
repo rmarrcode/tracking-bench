@@ -57,8 +57,8 @@ class PredictionModel(ABC):
         return dict(loss=loss.item(), **parts, error_m=self.error(batch, predicted).mean().item())
 
     def eval(self, batch, criterion):
-        """Loss and its parts, the seconds that predict() took, and the distance from each predicted position to the
-        bird as a (B, T) array in metres."""
+        """Loss and its parts, the seconds that predict() took, the distance from each predicted position to the
+        bird as a (B, T) array in metres and, from models that detect, their box (B, T, 4) and confidence (B, T)."""
         import torch
         with torch.no_grad():
             self.wait()
@@ -67,7 +67,9 @@ class PredictionModel(ABC):
             self.wait()
             seconds = perf_counter() - start
             loss, parts = self.loss(batch, predicted, criterion)
-            return dict(loss=loss.item(), **parts, seconds=seconds, error_m=self.error(batch, predicted).cpu().numpy())
+            found = {k: getattr(predicted, k).cpu().numpy() for k in ("box", "confidence") if hasattr(predicted, k)}
+            return dict(loss=loss.item(), **parts, **found, seconds=seconds,
+                        error_m=self.error(batch, predicted).cpu().numpy())
 
     def wait(self):
         """Until the GPU has finished: it works in the background, so a clock read earlier would show too little."""

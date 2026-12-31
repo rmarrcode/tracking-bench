@@ -1,7 +1,8 @@
 """Occlusion benchmark: renders flights under random conditions and artifacts once, serves them as batches of short
 clips, and trains one or more models on them, comparing their results and speed after every epoch.
 
-    python src/experiment.py --model model0 model1
+    python src/experiment.py --model model0 detector_baseline
+    python src/experiment.py --model detector_baseline yolox detr rtdetr --criterion detection     # detection only
 
 Running it again reuses what is rendered and continues each model from its last finished epoch.
 """
@@ -19,7 +20,7 @@ import wandb
 PROJECT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT))    # so that this file can also be run directly
 from src.conditions import CONDITIONS, resolve  # noqa: E402
-from src.evaluate import HIDDEN, load_truth  # noqa: E402
+from src.evaluate import HIDDEN, average_precision, iou, load_truth  # noqa: E402
 from src.interface import Observation  # noqa: E402
 from src.scenarios import SCENARIOS, ScenarioConfig, SensorConfig  # noqa: E402
 from src.sensors import ARTIFACTS  # noqa: E402
@@ -181,8 +182,10 @@ def pick_device(name=None):
 
 
 def get_model(name, device):
-    """A fresh model on `device`: class Model0 of src/models/model0/model0.py for "model0"."""
-    return getattr(importlib.import_module(f"src.models.{name}.{name}"), name.capitalize())(device)
+    """A fresh model on `device`: class DetectorBaseline of src/models/detector_baseline/detector_baseline.py for
+    "detector_baseline"."""
+    cls = "".join(word.capitalize() for word in name.split("_"))
+    return getattr(importlib.import_module(f"src.models.{name}.{name}"), cls)(device)
 
 
 def save_checkpoint(path, model, opt, epoch, run_id):
@@ -193,10 +196,21 @@ def save_checkpoint(path, model, opt, epoch, run_id):
     partial.replace(path)
 
 
+def detection_scores(batch, box, confidence):
+    """One row (overlap with the bird, confidence, whether the bird shows) for each delivered frame of a batch. As in
+    training, a bird that is less than HIDDEN visible does not show, and detecting it is wrong."""
+    shown = batch["has_box"] & (batch["visibility"] >= HIDDEN)
+    # the models count from pixel centres, the true boxes from pixel edges
+    return [(iou(found + .5, true) if there else 0., sure, there) for found, true, sure, there in zip(
+        *(q[batch["delivered"]] for q in (box, batch["box"], confidence, shown)))]
+
+
 def test_model(model, loaders, criterion):
-    """Mean of the loss and its parts, median position error over all frames, those that show the bird and those that
-    do not, and the average time to predict one frame, without loading it."""
-    losses, errors, unseen, seconds, warm = [], [], [], 0., set()
+    """How well the bird is detected in single frames (if the model gives boxes): ap50, ap (mean over overlaps of .5 to
+    .95) and iou (mean over the frames that show the bird, however sure the model is). Then the mean of the loss and its
+    parts, median position error over all frames, those that show the bird and those that do not, and the average time
+    to predict one frame, without loading it."""
+    losses, errors, unseen, found, seconds, warm = [], [], [], [], 0., set()
     for loader in loaders:
         for batch in loader:
             if batch["image"].shape not in warm:    # the first batch of each shape is slow: run it once untimed
@@ -205,10 +219,17 @@ def test_model(model, loaders, criterion):
             result = model.eval(batch, criterion)
             seconds += result.pop("seconds")
             errors.append(result.pop("error_m").ravel())
+            if "box" in result:
+                found += detection_scores(batch, result.pop("box"), result.pop("confidence"))
             losses.append(result)
             unseen.append((~batch["delivered"] | (batch["visibility"] < HIDDEN)).ravel())
     errors, unseen = np.concatenate(errors), np.concatenate(unseen)
-    out = {key: np.mean([q[key] for q in losses]) for key in losses[0]}
+    out = {}
+    if any(there for _, _, there in found):
+        ious, sure, shown = map(np.array, zip(*found))
+        steps = [average_precision(ious, sure, shown, least) for least in np.arange(.5, .96, .05)]
+        out.update(ap50=steps[0], ap=np.mean(steps), iou=ious[shown].mean())
+    out.update({key: np.mean([q[key] for q in losses]) for key in losses[0]})
     out["error_m"] = np.median(errors)
     for name, rows in (("seen", errors[~unseen]), ("unseen", errors[unseen])):
         if len(rows):
